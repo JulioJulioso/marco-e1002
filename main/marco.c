@@ -51,7 +51,7 @@ static marco_sched_t sched = {
     .dash_end_min = 23 * 60,
     .button_min = 20,
 };
-static char held[256];
+static char held[384];
 static char place_name[32] = "Quilpue";
 static char football_url[192] =
     "https://raw.githubusercontent.com/JulioJulioso/marco-e1002/main/data/udechile.json";
@@ -67,7 +67,7 @@ static int dash_busy = 0;
 RTC_DATA_ATTR static time_t rtc_override;
 RTC_DATA_ATTR static int rtc_restore;
 RTC_DATA_ATTR static int rtc_has_held;
-RTC_DATA_ATTR static char rtc_held[256];
+RTC_DATA_ATTR static char rtc_held[384];
 
 static const char *WEEKDAYS[] = {"dom", "lun", "mar", "mie", "jue", "vie", "sab"};
 static const char *MONTHS[] = {"ene", "feb", "mar", "abr", "may", "jun",
