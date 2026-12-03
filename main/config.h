@@ -116,7 +116,7 @@ typedef enum { IP_MODE_DHCP = 0, IP_MODE_STATIC = 1 } ip_mode_t;
 
 // Default rotation schedule for fresh / factory-reset devices: every 12 hours.
 // Simplified 3-field cron: "minute hour day-of-week".
-#define DEFAULT_ROTATE_CRON "0 */12 *"
+#define DEFAULT_ROTATE_CRON "30 21 *\n0 23 *"
 #define MAX_CRON_RULES 7
 #define CRON_RULE_MAX_LEN 64
 

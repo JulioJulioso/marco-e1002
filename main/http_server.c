@@ -37,6 +37,7 @@
 #include "http_upload.h"
 #include "image_processor.h"
 #include "image_routes.h"
+#include "marco.h"
 #include "lwip/sockets.h"
 #include "nvs_flash.h"
 #include "ota_manager.h"
@@ -2315,7 +2316,7 @@ static esp_err_t color_palette_handler(httpd_req_t *req)
 esp_err_t http_server_init(void)
 {
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
-    config.max_uri_handlers = 50;
+    config.max_uri_handlers = 64;
     config.stack_size = 12288;       // Increased from 8192 to 12KB
     config.max_open_sockets = 10;    // Limit concurrent connections to prevent memory exhaustion
     config.lru_purge_enable = true;  // Enable LRU purging of connections
@@ -2415,6 +2416,11 @@ esp_err_t http_server_init(void)
         register_uri("/api/factory-reset", HTTP_POST, factory_reset_handler);
 
         register_uri("/api/calibration/display", HTTP_POST, display_calibration_handler);
+
+        register_uri("/cumpleanos", HTTP_GET, marco_http_page);
+        register_uri("/api/cumpleanos", HTTP_GET, marco_http_birthdays);
+        register_uri("/api/cumpleanos", HTTP_POST, marco_http_birthdays);
+        register_uri("/api/marco/ver", HTTP_POST, marco_http_show);
 
         ESP_LOGI(TAG, "HTTP server started");
         return ESP_OK;

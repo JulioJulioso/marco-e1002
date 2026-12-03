@@ -33,6 +33,7 @@
 #include "ha_integration.h"
 #include "http_server.h"
 #include "image_processor.h"
+#include "marco.h"
 #include "mdns_service.h"
 #include "memfs.h"
 #include "nvs_flash.h"
@@ -381,7 +382,10 @@ static void button_task(void *arg)
             } else if (current_key_state == 1 && last_key_state == 0) {
                 uint32_t duration = (xTaskGetTickCount() - key_press_time) * portTICK_PERIOD_MS;
 
-                if (duration > 50 && duration < 3000) {
+                if (duration >= 800 && duration < 4000 && marco_is_enabled()) {
+                    ESP_LOGI(TAG, "Left button held, marking the photo");
+                    marco_on_left_hold();
+                } else if (duration > 50 && duration < 800) {
                     ESP_LOGI(TAG, "Key button pressed, triggering rotation");
                     power_manager_reset_sleep_timer();
                     trigger_image_rotation(ROTATION_TRIGGER_ROTATE_BUTTON);
@@ -407,9 +411,13 @@ static void button_task(void *arg)
                 uint32_t duration = (xTaskGetTickCount() - clear_press_time) * portTICK_PERIOD_MS;
 
                 if (duration > 50 && duration < 3000) {
-                    ESP_LOGI(TAG, "Clear button pressed, clearing display");
+                    ESP_LOGI(TAG, "Right button pressed");
                     power_manager_reset_sleep_timer();
-                    display_manager_clear();
+                    if (marco_is_enabled()) {
+                        marco_on_right();
+                    } else {
+                        display_manager_clear();
+                    }
                     ha_notify_update();
                 }
             }
@@ -487,12 +495,13 @@ void deep_sleep_wake_main(wakeup_source_t wakeup_src)
 
     // Initialize WiFi if needed (URL mode always needs it, SD card mode only if
     // HA is configured or the daily update check is due)
-    if (rotation_mode == ROTATION_MODE_URL || ha_configured || update_check_due) {
+    if (rotation_mode == ROTATION_MODE_URL || ha_configured || update_check_due || marco_is_enabled()) {
         ESP_LOGI(TAG, "Initializing WiFi for %s",
                  rotation_mode == ROTATION_MODE_URL ? "URL rotation"
                  : ha_configured                    ? "HA battery post"
                                                     : "firmware update check");
         ESP_ERROR_CHECK(wifi_manager_init());
+        marco_note_wifi_inited();
 
         esp_err_t wifi_err = connect_to_wifi();
         if (wifi_err == ESP_OK) {
@@ -823,6 +832,7 @@ void app_main(void)
     ESP_ERROR_CHECK(ota_manager_init());
 
     ESP_ERROR_CHECK(album_manager_init());
+    marco_init();
 
     // A scheduled wake that installed an update restarted into it; finish that
     // wake by sleeping until the next scheduled one
@@ -838,14 +848,33 @@ void app_main(void)
 
     switch (wakeup_src) {
     case WAKEUP_SOURCE_CLEAR_BUTTON:
-        ESP_LOGI(TAG, "CLEAR button wakeup detected - clearing display and sleeping");
-        display_manager_clear();      // Clear screen
-        power_manager_enter_sleep();  // Go back to sleep
-        // Won't reach here
+        ESP_LOGI(TAG, "Right button wakeup");
+        if (marco_is_enabled()) {
+            marco_on_right();
+        } else {
+            display_manager_clear();
+        }
+        power_manager_enter_sleep();
         break;
 
+    case WAKEUP_SOURCE_ROTATE_BUTTON: {
+        int held_ms = 0;
+        while (gpio_get_level(BOARD_HAL_ROTATE_KEY) == 0 && held_ms < 900) {
+            vTaskDelay(pdMS_TO_TICKS(50));
+            held_ms += 50;
+        }
+        if (marco_is_enabled() && held_ms >= 800) {
+            ESP_LOGI(TAG, "Left button held from sleep");
+            marco_on_left_hold();
+            power_manager_enter_sleep();
+            break;
+        }
+        ESP_LOGI(TAG, "Entering deep sleep wake path (rotate button)");
+        deep_sleep_wake_main(WAKEUP_SOURCE_ROTATE_BUTTON);
+        break;
+    }
+
     case WAKEUP_SOURCE_TIMER:
-    case WAKEUP_SOURCE_ROTATE_BUTTON:
         ESP_LOGI(TAG, "Entering deep sleep wake path (timer or rotate button)");
         deep_sleep_wake_main(wakeup_src);
         // Won't reach here after sleep
@@ -862,6 +891,7 @@ void app_main(void)
     }
 
     ESP_ERROR_CHECK(wifi_manager_init());
+    marco_note_wifi_inited();
     ESP_ERROR_CHECK(wifi_provisioning_init());
 
     if (!wifi_provisioning_is_provisioned()) {

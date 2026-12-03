@@ -40,6 +40,8 @@ set(SOURCES
     "url_util.c"
     "version.c"
     "wake_policy.c"
+    "marco_schedule.c"
+    "marco.c"
     "wifi_qr.c"
     "wifi_manager.c"
     "wifi_provisioning.c"

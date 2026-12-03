@@ -1,0 +1,30 @@
+name: Partido de la U
+
+on:
+  schedule:
+    - cron: "30 7 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  publicar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Armar el JSON
+        env:
+          APISPORTS_KEY: ${{ secrets.APISPORTS_KEY }}
+        run: python tools/udechile.py --out data/udechile.json
+      - name: Publicar
+        run: |
+          git add data/udechile.json
+          git diff --cached --quiet && exit 0
+          git config user.name "Julio"
+          git config user.email "julio-ro@hotmail.cl"
+          git commit -m "Actualiza el partido de Universidad de Chile"
+          git push

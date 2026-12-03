@@ -30,6 +30,7 @@
 #include "freertos/task.h"
 #include "http_auth.h"
 #include "image_processor.h"
+#include "marco.h"
 #include "mbedtls/x509.h"
 #include "mdns_service.h"
 #include "nvs.h"
@@ -1117,6 +1118,12 @@ const char *rotation_trigger_name(rotation_trigger_t trigger)
 
 esp_err_t trigger_image_rotation(rotation_trigger_t trigger)
 {
+    if (marco_is_enabled()) {
+        if (trigger == ROTATION_TRIGGER_ROTATE_BUTTON || trigger == ROTATION_TRIGGER_API) {
+            return marco_on_left();
+        }
+        return marco_on_timer();
+    }
     rotation_mode_t rotation_mode = config_manager_get_rotation_mode();
     esp_err_t result = ESP_OK;
 
@@ -1185,7 +1192,16 @@ int get_seconds_until_next_wakeup(void)
         return CRON_FALLBACK_SEC;
     }
 
-    return cron_seconds_until_next(&timeinfo, rules, n);
+    int seconds = cron_seconds_until_next(&timeinfo, rules, n);
+    if (marco_is_enabled()) {
+        time_t now;
+        time(&now);
+        int marco_seconds = marco_seconds_until_wake(now);
+        if (marco_seconds > 0) {
+            return marco_seconds;
+        }
+    }
+    return seconds;
 }
 
 const char *get_device_id(void)

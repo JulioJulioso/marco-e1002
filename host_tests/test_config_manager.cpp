@@ -92,7 +92,7 @@ TEST_F(ConfigManagerTest, EmptyNamespaceLoadsDefaults)
     EXPECT_STREQ(config_manager_get_image_url(), "");
     EXPECT_STREQ(config_manager_get_ha_url(), "");
     EXPECT_STREQ(config_manager_get_http_password(), "");
-    EXPECT_EQ(CronRules(), std::vector<std::string>{DEFAULT_ROTATE_CRON});
+    EXPECT_EQ(CronRules(), (std::vector<std::string>{"30 21 *", "0 23 *"}));
     // The seeded default is not written until the user saves a schedule
     EXPECT_FALSE(fake_nvs_has(NVS_NAMESPACE, NVS_ROTATE_CRON_KEY));
     EXPECT_STREQ(getenv("TZ"), DEFAULT_TIMEZONE);
@@ -142,7 +142,7 @@ TEST_F(ConfigManagerTest, MissingNamespaceStillSeedsScheduleAndFallbacks)
 {
     Init();
     EXPECT_STREQ(config_manager_get_ntp_server(), DEFAULT_NTP_SERVER);
-    EXPECT_EQ(CronRules(), std::vector<std::string>{DEFAULT_ROTATE_CRON});
+    EXPECT_EQ(CronRules(), (std::vector<std::string>{"30 21 *", "0 23 *"}));
     EXPECT_STREQ(config_manager_get_wifi_ssid(), "");
     EXPECT_STREQ(config_manager_get_image_url(), "");
 }
@@ -633,7 +633,7 @@ TEST_F(ConfigManagerTest, EmptyCronRulesEraseTheStoredSchedule)
     EXPECT_EQ(config_manager_get_cron_rule_count(), 0);
     EXPECT_FALSE(fake_nvs_has(NVS_NAMESPACE, NVS_ROTATE_CRON_KEY));
     Init();
-    EXPECT_EQ(CronRules(), std::vector<std::string>{DEFAULT_ROTATE_CRON});
+    EXPECT_EQ(CronRules(), (std::vector<std::string>{"30 21 *", "0 23 *"}));
 }
 
 TEST_F(ConfigManagerTest, SetCronRulesFromIntervalUsesTheLegacyMapping)
