@@ -49,7 +49,9 @@ static const char *TAG = "marco";
 static marco_sched_t sched = {
     .dash_start_min = 21 * 60 + 30,
     .dash_end_min = 23 * 60,
-    .button_min = 20,
+    .button_min = 5,
+    .photo_sec = 20 * 60,
+    .dash_sec = 5 * 60,
 };
 static char held[384];
 static char place_name[32] = "Quilpue";
@@ -67,6 +69,8 @@ static int dash_busy = 0;
 RTC_DATA_ATTR static time_t rtc_override;
 RTC_DATA_ATTR static int rtc_restore;
 RTC_DATA_ATTR static int rtc_has_held;
+RTC_DATA_ATTR static time_t rtc_phase_until;
+RTC_DATA_ATTR static int rtc_phase_is_dash;
 RTC_DATA_ATTR static char rtc_held[384];
 
 static const char *WEEKDAYS[] = {"dom", "lun", "mar", "mie", "jue", "vie", "sab"};
@@ -79,13 +83,18 @@ static void save_state(void)
     rtc_override = sched.override_until;
     rtc_restore = sched.restore_pending;
     rtc_has_held = sched.has_held;
+    rtc_phase_until = sched.phase_until;
+    rtc_phase_is_dash = sched.phase_is_dash;
     snprintf(rtc_held, sizeof(rtc_held), "%s", held);
     FILE *file = fopen(STATE_PATH, "w");
     if (!file) {
         return;
     }
-    fprintf(file, "held=%s\noverride_until=%lld\nrestore_pending=%d\nhas_held=%d\n", held,
-            (long long) sched.override_until, sched.restore_pending, sched.has_held);
+    fprintf(file,
+            "held=%s\noverride_until=%lld\nrestore_pending=%d\nhas_held=%d\nphase_until=%lld\nphase_"
+            "is_dash=%d\n",
+            held, (long long) sched.override_until, sched.restore_pending, sched.has_held,
+            (long long) sched.phase_until, sched.phase_is_dash);
     fclose(file);
 }
 
@@ -96,6 +105,8 @@ static void load_state(void)
         sched.override_until = rtc_override;
         sched.restore_pending = rtc_restore;
         sched.has_held = rtc_has_held;
+        sched.phase_until = rtc_phase_until;
+        sched.phase_is_dash = rtc_phase_is_dash;
         snprintf(held, sizeof(held), "%s", rtc_held);
         return;
     }
@@ -110,6 +121,10 @@ static void load_state(void)
             sched.restore_pending = atoi(line + 16);
         } else if (strncmp(line, "has_held=", 9) == 0) {
             sched.has_held = atoi(line + 9);
+        } else if (strncmp(line, "phase_until=", 12) == 0) {
+            sched.phase_until = (time_t) atoll(line + 12);
+        } else if (strncmp(line, "phase_is_dash=", 14) == 0) {
+            sched.phase_is_dash = atoi(line + 14);
         }
     }
     fclose(file);
@@ -224,8 +239,7 @@ void marco_init(void)
         mkdir(V_DIR, 0775);
     }
     ready = 1;
-    ESP_LOGI(TAG, "Agenda %02d:%02d-%02d:%02d, boton %d min", sched.dash_start_min / 60,
-             sched.dash_start_min % 60, sched.dash_end_min / 60, sched.dash_end_min % 60,
+    ESP_LOGI(TAG, "Prueba: foto %d s, tablero %d s, boton %d min", sched.photo_sec, sched.dash_sec,
              sched.button_min);
 }
 

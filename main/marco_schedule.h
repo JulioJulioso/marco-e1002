@@ -21,6 +21,12 @@ typedef struct {
     int dash_start_min;
     int dash_end_min;
     int button_min;
+    // Test cycle. Both positive: photo for photo_sec, then dashboard for dash_sec.
+    // Both zero: the clock window above.
+    int photo_sec;
+    int dash_sec;
+    time_t phase_until;
+    int phase_is_dash;
     time_t override_until;
     int restore_pending;
     int has_held;

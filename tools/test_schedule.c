@@ -48,6 +48,21 @@ int main(void)
     seconds = marco_sched_seconds_until(&state, &local, 0);
     expect("until 23", seconds, 3600);
 
+    marco_sched_t test = {
+        .photo_sec = 20 * 60,
+        .dash_sec = 5 * 60,
+        .button_min = 5,
+    };
+    time_t t0 = 5000;
+    expect("test first photo", marco_sched_decide(&test, t0, 0, MARCO_WAKE_TIMER), MARCO_ACT_NEXT_PHOTO);
+    expect("photo hold", (int) (test.phase_until - t0), 20 * 60);
+    expect("still photo", marco_sched_decide(&test, t0 + 60, 0, MARCO_WAKE_TIMER), MARCO_ACT_HELD_PHOTO);
+    expect("then dashboard", marco_sched_decide(&test, test.phase_until, 0, MARCO_WAKE_TIMER),
+           MARCO_ACT_DASHBOARD);
+    expect("dash hold", (int) (test.phase_until - (t0 + 20 * 60)), 5 * 60);
+    expect("then next photo", marco_sched_decide(&test, test.phase_until, 0, MARCO_WAKE_TIMER),
+           MARCO_ACT_NEXT_PHOTO);
+
     if (fails) {
         printf("%d failed\n", fails);
         return 1;
