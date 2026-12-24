@@ -1,16 +1,11 @@
 {
-  "updated": "2026-12-04T04:05:00",
+  "updated": "2026-12-24T15:00:00",
   "team": "Universidad de Chile",
-  "next": {
-    "opponent": "Unión La Calera",
-    "competition": "Liga de Primera",
-    "kickoff": "2026-12-06T18:00:00",
-    "position": 2
-  },
+  "next": null,
   "previous": {
-    "opponent": "D. Concepción",
-    "competition": "Liga de Primera",
-    "score": "5-1",
-    "position": null
+    "opponent": "Colo-Colo",
+    "competition": "Copa Chile",
+    "score": "1-1",
+    "position": 2
   }
 }
