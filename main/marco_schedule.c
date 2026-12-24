@@ -59,7 +59,9 @@ static marco_act_t duration_decide(marco_sched_t *state, time_t now, marco_wake_
         state->has_held = 1;
         return MARCO_ACT_NEXT_PHOTO;
     }
-    return state->phase_is_dash ? MARCO_ACT_DASHBOARD : MARCO_ACT_HELD_PHOTO;
+    // Still inside the phase: keep the panel as-is. Redrawing the dashboard
+    // on an early timer wake is the "blink without changing" the family saw.
+    return MARCO_ACT_NONE;
 }
 
 marco_act_t marco_sched_decide(marco_sched_t *state, time_t now, int local_min, marco_wake_t wake)

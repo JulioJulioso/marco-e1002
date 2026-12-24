@@ -11,6 +11,7 @@
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
+#include "fs_dirent.h"
 #include "nvs.h"
 #include "storage.h"
 
@@ -96,7 +97,7 @@ esp_err_t album_manager_list_albums(char ***albums, int *count)
     *count = 0;
     struct dirent *entry;
     while ((entry = readdir(dir)) != NULL) {
-        if (entry->d_type == DT_DIR && entry->d_name[0] != '.') {
+        if (fs_dirent_is_dir(IMAGE_DIRECTORY, entry)) {
             (*count)++;
         }
     }
@@ -116,7 +117,7 @@ esp_err_t album_manager_list_albums(char ***albums, int *count)
     rewinddir(dir);
     int idx = 0;
     while ((entry = readdir(dir)) != NULL && idx < *count) {
-        if (entry->d_type == DT_DIR && entry->d_name[0] != '.') {
+        if (fs_dirent_is_dir(IMAGE_DIRECTORY, entry)) {
             (*albums)[idx] = strdup(entry->d_name);
             if (!(*albums)[idx]) {
                 album_manager_free_album_list(*albums, idx);

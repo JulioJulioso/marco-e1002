@@ -81,6 +81,14 @@ describe("MainApp", () => {
     expect(wrapper.find("footer").text()).toBe("esp32-photoframe v2.21.0");
   });
 
+  it("links to the birthday page", async () => {
+    frame();
+    const wrapper = await mounted();
+    const link = wrapper.find('a[href="/cumpleanos"]');
+    expect(link.exists()).toBe(true);
+    expect(wrapper.text()).toContain("Cumpleaños del tablero");
+  });
+
   it("asks for an SD card when the slot is empty and hides the gallery", async () => {
     frame({ ...INFO, sdcard_inserted: false });
     const wrapper = await mounted();

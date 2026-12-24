@@ -1,41 +1,62 @@
-"""Rasteriza la fuente del tablero a un encabezado C."""
+"""Rasteriza la fuente del tablero con una linea de base comun."""
 
+import shutil
+import subprocess
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
 CHARS = (
     " 0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
-    "áéíóúñüÁÉÍÓÚÑÜ°.,:/-()%"
+    "áéíóúñüÁÉÍÓÚÑÜ°.,:/-()?%·|"
 )
+
+# Room above the ascent so accents on e/n are not clipped.
+PAD_TOP = 4
+
+
+def load_font(size: int = 26) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+    candidates = [
+        Path(r"C:\Windows\Fonts\arialbd.ttf"),
+        Path(r"C:\Windows\Fonts\arial.ttf"),
+        Path("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"),
+        Path("/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf"),
+    ]
+    for path in candidates:
+        if path.is_file():
+            return ImageFont.truetype(str(path), size=size)
+    try:
+        return ImageFont.load_default(size=size)
+    except TypeError:
+        return ImageFont.load_default()
+
+
+def cell_metrics(font: ImageFont.ImageFont) -> tuple[int, int]:
+    ascent, descent = font.getmetrics()
+    return ascent, descent
 
 
 def raster(font: ImageFont.ImageFont, char: str) -> tuple[int, int, int, bytes]:
-    probe = ImageDraw.Draw(Image.new("L", (1, 1)))
-    box = probe.textbbox((0, 0), char, font=font)
-    width = max(1, box[2] - box[0])
-    height = max(1, box[3] - box[1])
+    ascent, descent = cell_metrics(font)
+    height = PAD_TOP + ascent + descent
+    width = max(4, int(round(font.getlength(char))) + 1)
     image = Image.new("L", (width, height), 0)
-    ImageDraw.Draw(image).text((-box[0], -box[1]), char, fill=255, font=font)
+    ImageDraw.Draw(image).text((0, PAD_TOP + ascent), char, font=font, fill=255, anchor="ls")
     bits = bytearray()
     for y in range(height):
         for x in range(0, width, 8):
             byte = 0
             for bit in range(8):
-                if x + bit < width and image.getpixel((x + bit, y)) > 80:
+                if x + bit < width and image.getpixel((x + bit, y)) > 160:
                     byte |= 0x80 >> bit
             bits.append(byte)
-    advance = max(width + 1, 4)
-    return width, height, advance, bytes(bits)
+    return width, height, width + 1, bytes(bits)
 
 
 def main() -> None:
-    try:
-        font = ImageFont.load_default(size=18)
-    except TypeError:
-        font = ImageFont.load_default()
+    font = load_font()
     glyphs = [(ord(char),) + raster(font, char) for char in CHARS]
-    height = max(item[2] for item in glyphs)
+    height = glyphs[0][2]
     out = Path(__file__).resolve().parents[1] / "main" / "marco_font.h"
     lines = [
         "#pragma once",
@@ -52,7 +73,10 @@ def main() -> None:
     lines.append("};")
     lines.append(f"#define MARCO_FONT_COUNT {len(glyphs)}")
     out.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    print(out)
+    clang_format = shutil.which("clang-format-18") or shutil.which("clang-format")
+    if clang_format:
+        subprocess.run([clang_format, "-i", str(out)], check=True)
+    print(out, "height", height)
 
 
 if __name__ == "__main__":

@@ -724,6 +724,38 @@ TEST_F(Gc4PipelineTest, SolidWhiteAndBlackStay)
     EXPECT_GT(b.fraction(kBlack), 0.999);
 }
 
+TEST_F(ImagePipelineTest, CoverDitherWritesOnlySpectraInk)
+{
+    const int src_w = 80;
+    const int src_h = 120;
+    std::vector<uint8_t> src((size_t) src_w * src_h * 3);
+    for (int y = 0; y < src_h; y++) {
+        for (int x = 0; x < src_w; x++) {
+            size_t i = ((size_t) y * src_w + x) * 3;
+            src[i] = (uint8_t) (x * 3);
+            src[i + 1] = (uint8_t) (y * 2);
+            src[i + 2] = (uint8_t) (80 + x);
+        }
+    }
+    const int dst_w = 36;
+    const int dst_h = 48;
+    std::vector<uint8_t> dst((size_t) dst_w * dst_h * 3);
+    ASSERT_EQ(image_processor_cover_dither_rgb(src.data(), src_w, src_h, dst.data(), dst_w, dst_h,
+                                               DITHER_FLOYD_STEINBERG),
+              ESP_OK);
+    for (int i = 0; i < dst_w * dst_h; i++) {
+        Rgb c{dst[i * 3], dst[i * 3 + 1], dst[i * 3 + 2]};
+        EXPECT_TRUE(InSpectraPalette(c)) << c;
+    }
+}
+
+TEST_F(ImagePipelineTest, CoverDitherRejectsEmptySource)
+{
+    uint8_t dst[12] = {};
+    EXPECT_EQ(image_processor_cover_dither_rgb(nullptr, 4, 4, dst, 2, 2, DITHER_FLOYD_STEINBERG),
+              ESP_ERR_INVALID_ARG);
+}
+
 TEST_F(Gc4PipelineTest, PhotoStaysInFourLevels)
 {
     auto png = EncodePng(1600, 960, [](int x, int y) {

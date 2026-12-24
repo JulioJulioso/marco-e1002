@@ -23,6 +23,7 @@
 #include "esp_system.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
+#include "fs_dirent.h"
 #include "image_pick.h"
 #include "nvs.h"
 #include "storage.h"
@@ -652,7 +653,7 @@ static void rotate_sequential(char **enabled_albums, int album_count)
 
         struct dirent *entry;
         while ((entry = readdir(dir)) != NULL) {
-            if (entry->d_type == DT_REG) {
+            if (fs_dirent_is_reg(album_path, entry)) {
                 if (entry->d_name[0] == '.' && entry->d_name[1] == '_') {
                     continue;
                 }
@@ -749,7 +750,7 @@ static void offer_album_images(char **enabled_albums, int album_count, image_pic
 
         struct dirent *entry;
         while ((entry = readdir(dir)) != NULL) {
-            if (entry->d_type != DT_REG) {
+            if (!fs_dirent_is_reg(album_path, entry)) {
                 continue;
             }
             if (entry->d_name[0] == '.' && entry->d_name[1] == '_') {

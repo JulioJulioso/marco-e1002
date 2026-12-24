@@ -1,0 +1,10 @@
+OpenMoji cake emoji 1F382
+
+Source: https://openmoji.org/library/emoji-1F382/
+Project: https://github.com/hfg-gmuend/openmoji
+
+License: Creative Commons Attribution-ShareAlike 4.0 International (CC BY-SA 4.0)
+https://creativecommons.org/licenses/by-sa/4.0/
+
+The dashboard cake is a 28x28 Spectra-quantized derivative of that emoji.
+Attribution: OpenMoji – the open-source emoji and icon project. License: CC BY-SA 4.0

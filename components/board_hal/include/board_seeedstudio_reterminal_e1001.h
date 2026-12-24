@@ -55,4 +55,7 @@
 // Display Configuration
 #define BOARD_HAL_DISPLAY_ROTATION_DEG 0
 
+// Same SPI wiring as the E1002: the panel and the microSD share the bus.
+#define BOARD_HAL_DISABLE_AUTO_LIGHT_SLEEP 1
+
 #endif  // BOARD_SEEEDSTUDIO_RETERMINAL_E1001_H

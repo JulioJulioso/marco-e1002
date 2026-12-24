@@ -13,13 +13,14 @@ from pathlib import Path
 from PIL import Image, ImageOps
 
 LONG_EDGE = 1600
+JPEG_QUALITY = 92
 EXAMPLE_CONFIG = {
     "timezone": "CLT4CLST,M9.1.6/24,M4.1.6/24",
     "dash_start": "21:30",
     "dash_end": "23:00",
     "button_minutes": 20,
     "photo_mode": "shuffle",
-    "place_name": "Quilpue",
+    "place_name": "Quilpué",
     "latitude": -33.047,
     "longitude": -71.443,
     "temp_offset_c": 0.0,
@@ -41,10 +42,10 @@ def export_jpeg(src: Path, dest_dir_h: Path, dest_dir_v: Path) -> tuple[int, int
         image.save(
             folder / f"{src.stem}.jpg",
             format="JPEG",
-            quality=85,
+            quality=JPEG_QUALITY,
             optimize=True,
             progressive=False,
-            subsampling=2,
+            subsampling=0,
         )
         return image.width, image.height
 

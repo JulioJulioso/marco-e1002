@@ -19,7 +19,12 @@ jobs:
       - name: Armar el JSON
         env:
           APISPORTS_KEY: ${{ secrets.APISPORTS_KEY }}
-        run: python tools/udechile.py --out data/udechile.json
+        run: |
+          if [ -z "$APISPORTS_KEY" ]; then
+            echo "Falta el secret APISPORTS_KEY. El JSON no se actualiza."
+            exit 1
+          fi
+          python tools/udechile.py --out data/udechile.json
       - name: Publicar
         run: |
           git add data/udechile.json

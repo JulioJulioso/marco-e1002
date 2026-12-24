@@ -107,6 +107,13 @@ onUnmounted(() => {
 
     <v-main class="bg-grey-lighten-4">
       <v-container class="py-6" style="max-width: 1200px">
+        <v-alert type="info" variant="tonal" class="mb-6" title="Cumpleaños del tablero">
+          Con el marco despierto, abre
+          <a href="/cumpleanos">la página de cumpleaños</a>
+          para agregar o borrar fechas. El tablero muestra el próximo, también si cae el mes
+          siguiente.
+        </v-alert>
+
         <v-alert
           v-if="
             appStore.systemInfo.has_sdcard &&

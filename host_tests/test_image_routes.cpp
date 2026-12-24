@@ -181,13 +181,24 @@ TEST_F(ImageRoutesTest, ListingPairsImagesWithTheirThumbnails)
     Touch("Album/b.bmp");
     Touch("Album/c.epdgz");
     Touch("Album/c.jpg");
-    Touch("Album/orphan.jpg");  // a thumbnail without an image is not listed
+    Touch("Album/orphan.jpg");  // a JPEG with no PNG/EPDGZ/BMP is a marco SD photo
     Touch("Album/notes.txt");
     Touch("Album/README");
     Touch("Album/._a.png");                                        // macOS resource fork
     ASSERT_EQ(mkdir((dir_ + "/Album/sub.png").c_str(), 0755), 0);  // a directory
     std::map<std::string, std::string> expected = {
-        {"a.png", "a.jpg"}, {"b.bmp", ""}, {"c.epdgz", "c.jpg"}};
+        {"a.png", "a.jpg"}, {"b.bmp", ""}, {"c.epdgz", "c.jpg"}, {"orphan.jpg", "orphan.jpg"}};
+    EXPECT_EQ(List(false), expected);
+}
+
+TEST_F(ImageRoutesTest, ListingIncludesStandaloneJpegPhotos)
+{
+    Touch("Album/familia.jpg");
+    Touch("Album/retrato.jpeg");
+    Touch("Album/shot.png");
+    Touch("Album/shot.jpg");
+    std::map<std::string, std::string> expected = {
+        {"familia.jpg", "familia.jpg"}, {"retrato.jpeg", "retrato.jpeg"}, {"shot.png", "shot.jpg"}};
     EXPECT_EQ(List(false), expected);
 }
 

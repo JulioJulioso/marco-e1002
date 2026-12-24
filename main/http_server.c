@@ -37,8 +37,8 @@
 #include "http_upload.h"
 #include "image_processor.h"
 #include "image_routes.h"
-#include "marco.h"
 #include "lwip/sockets.h"
+#include "marco.h"
 #include "nvs_flash.h"
 #include "ota_manager.h"
 #include "periodic_tasks.h"
@@ -2317,7 +2317,7 @@ esp_err_t http_server_init(void)
 {
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
     config.max_uri_handlers = 64;
-    config.stack_size = 12288;       // Increased from 8192 to 12KB
+    config.stack_size = 16384;       // Birthday JSON and TLS need more than 12 KB
     config.max_open_sockets = 10;    // Limit concurrent connections to prevent memory exhaustion
     config.lru_purge_enable = true;  // Enable LRU purging of connections
 

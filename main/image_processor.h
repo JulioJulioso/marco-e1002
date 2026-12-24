@@ -87,4 +87,25 @@ image_format_t image_processor_detect_format(const char *input_path);
  */
 image_format_t image_processor_detect_format_buffer(const uint8_t *data, size_t size);
 
+/**
+ * @brief Apply the same CDR + error-diffusion pass used for full-screen photos
+ *
+ * `rgb` is a packed RGB888 buffer of width*height pixels. It is rewritten in
+ * place with exact Spectra (or gray) theoretical palette colors. Use this for
+ * dashboard photo panes that are already cover-cropped to their final size.
+ */
+esp_err_t image_processor_dither_rgb_buffer(uint8_t *rgb, int width, int height,
+                                            dither_algorithm_t dither_algorithm);
+
+/**
+ * @brief Cover-crop an RGB888 source into dst_w x dst_h, then CDR + dither
+ *
+ * Uses the same box-average / bilinear resample as full-screen photos, then
+ * the measured-palette error-diffusion pass. `dst` is packed RGB888 and is
+ * rewritten with exact Spectra (or gray) theoretical palette colors.
+ */
+esp_err_t image_processor_cover_dither_rgb(const uint8_t *src, int src_w, int src_h, uint8_t *dst,
+                                           int dst_w, int dst_h,
+                                           dither_algorithm_t dither_algorithm);
+
 #endif

@@ -48,4 +48,9 @@
 // Display Configuration
 #define BOARD_HAL_DISPLAY_ROTATION_DEG 0
 
+// The Spectra panel and the microSD card share SPI2. Automatic light sleep
+// isolates GPIOs mid-transaction and SD block reads time out (0x107) once
+// WiFi/PM activity starts. Keep CPU frequency scaling, but no light sleep.
+#define BOARD_HAL_DISABLE_AUTO_LIGHT_SLEEP 1
+
 #endif  // BOARD_SEEEDSTUDIO_RETERMINAL_E1002_H

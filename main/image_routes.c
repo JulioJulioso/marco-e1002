@@ -5,6 +5,7 @@
 #include <strings.h>
 
 #include "esp_log.h"
+#include "fs_dirent.h"
 #include "http_upload.h"
 
 static const char *TAG = "http_server";
@@ -118,7 +119,7 @@ cJSON *image_routes_album_listing(const char *album_path, const char *decoded_al
     bool out_of_memory = !response || !thumbnails;
     struct dirent *entry;
     while (!out_of_memory && (entry = readdir(dir)) != NULL) {
-        if (entry->d_type != DT_REG) {
+        if (!fs_dirent_is_reg(album_path, entry)) {
             continue;
         }
         if (entry->d_name[0] == '.' && entry->d_name[1] == '_') {
@@ -138,9 +139,9 @@ cJSON *image_routes_album_listing(const char *album_path, const char *decoded_al
                 cJSON_Delete(image_obj);
                 out_of_memory = true;
             }
-        } else if (strcasecmp(ext, ".jpg") == 0) {
-            // Thumbnails are only ever reported as belonging to an image, so
-            // collecting them all costs nothing when a stray .jpg is present.
+        } else if (strcasecmp(ext, ".jpg") == 0 || strcasecmp(ext, ".jpeg") == 0) {
+            // .jpg files that belong to a PNG/EPDGZ/BMP stay thumbnails. A
+            // JPEG with no matching image is a marco SD photo and is listed.
             cJSON *name = cJSON_CreateString(entry->d_name);
             if (!name || !cJSON_AddItemToArray(thumbnails, name)) {
                 cJSON_Delete(name);
@@ -176,6 +177,37 @@ cJSON *image_routes_album_listing(const char *album_path, const char *decoded_al
                 }
             }
             if (out_of_memory) {
+                break;
+            }
+        }
+    }
+    if (!out_of_memory) {
+        cJSON *thumbnail;
+        cJSON_ArrayForEach(thumbnail, thumbnails)
+        {
+            int used = 0;
+            cJSON *image_obj;
+            cJSON_ArrayForEach(image_obj, response)
+            {
+                const char *thumb =
+                    cJSON_GetStringValue(cJSON_GetObjectItem(image_obj, "thumbnail"));
+                if (thumb && (ignore_case ? strcasecmp(thumb, thumbnail->valuestring)
+                                          : strcmp(thumb, thumbnail->valuestring)) == 0) {
+                    used = 1;
+                    break;
+                }
+            }
+            if (used) {
+                continue;
+            }
+            cJSON *image_obj_new = cJSON_CreateObject();
+            if (!image_obj_new ||
+                !cJSON_AddStringToObject(image_obj_new, "filename", thumbnail->valuestring) ||
+                !cJSON_AddStringToObject(image_obj_new, "album", decoded_album_name) ||
+                !cJSON_AddStringToObject(image_obj_new, "thumbnail", thumbnail->valuestring) ||
+                !cJSON_AddItemToArray(response, image_obj_new)) {
+                cJSON_Delete(image_obj_new);
+                out_of_memory = true;
                 break;
             }
         }

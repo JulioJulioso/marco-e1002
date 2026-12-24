@@ -49,19 +49,49 @@ def _local(iso: str | None) -> str | None:
     return parsed.astimezone(CHILE).strftime("%Y-%m-%dT%H:%M:%S")
 
 
-def _side(fixture: dict) -> tuple[str, str | None]:
+def _pair(ours_home: bool, home, away) -> str | None:
+    if home is None or away is None:
+        return None
+    ours, theirs = (home, away) if ours_home else (away, home)
+    return f"{ours}-{theirs}"
+
+
+def _is_final(round_name: str) -> bool:
+    lowered = (round_name or "").strip().lower()
+    if "semi" in lowered or "quarter" in lowered or "cuarto" in lowered:
+        return False
+    return lowered == "final" or lowered.endswith(" final")
+
+
+def _won(fixture: dict, ours_home: bool, score: str | None, penalties: str | None) -> bool:
+    teams = fixture.get("teams") or {}
+    ours = teams.get("home" if ours_home else "away") or {}
+    theirs = teams.get("away" if ours_home else "home") or {}
+    if ours.get("winner") is True:
+        return True
+    if theirs.get("winner") is True:
+        return False
+    pair = penalties or score
+    if not pair or "-" not in pair:
+        return False
+    left, right = pair.split("-", 1)
+    try:
+        return int(left) > int(right)
+    except ValueError:
+        return False
+
+
+def _side(fixture: dict) -> tuple[str, str | None, str | None]:
     teams = fixture.get("teams") or {}
     home = (teams.get("home") or {}).get("name") or ""
     away = (teams.get("away") or {}).get("name") or ""
     goals = fixture.get("goals") or {}
+    pens = ((fixture.get("score") or {}).get("penalty") or {})
     ours_home = home == TEAM
     opponent = away if ours_home else home
-    gh, ga = goals.get("home"), goals.get("away")
-    score = None
-    if gh is not None and ga is not None:
-        ours, theirs = (gh, ga) if ours_home else (ga, gh)
-        score = f"{ours}-{theirs}"
-    return opponent, score
+    score = _pair(ours_home, goals.get("home"), goals.get("away"))
+    penalties = _pair(ours_home, pens.get("home"), pens.get("away"))
+    return opponent, score, penalties
 
 
 def build_payload(fixtures: dict, standings: dict, now: datetime) -> dict:
@@ -70,11 +100,26 @@ def build_payload(fixtures: dict, standings: dict, now: datetime) -> dict:
         when = _local((fixture.get("fixture") or {}).get("date"))
         if not when:
             continue
-        opponent, score = _side(fixture)
+        opponent, score, penalties = _side(fixture)
         status = ((fixture.get("fixture") or {}).get("status") or {}).get("short") or ""
-        league = (fixture.get("league") or {}).get("name") or ""
+        league_info = fixture.get("league") or {}
+        league = league_info.get("name") or ""
+        ours_home = ((fixture.get("teams") or {}).get("home") or {}).get("name") == TEAM
+        champion = bool(
+            score
+            and _is_final(league_info.get("round") or "")
+            and _won(fixture, ours_home, score, penalties)
+        )
         rows.append(
-            {"when": when, "opponent": opponent, "score": score, "status": status, "league": league}
+            {
+                "when": when,
+                "opponent": opponent,
+                "score": score,
+                "penalties": penalties,
+                "champion": champion,
+                "status": status,
+                "league": league,
+            }
         )
     rows.sort(key=lambda row: row["when"])
     now_s = now.astimezone(CHILE).strftime("%Y-%m-%dT%H:%M:%S")
@@ -106,6 +151,10 @@ def build_payload(fixtures: dict, standings: dict, now: datetime) -> dict:
         }
         if with_score:
             body["score"] = row["score"]
+            if row.get("penalties"):
+                body["penalties"] = row["penalties"]
+            if row.get("champion"):
+                body["champion"] = True
         else:
             body["kickoff"] = row["when"]
         return body
@@ -118,6 +167,20 @@ def build_payload(fixtures: dict, standings: dict, now: datetime) -> dict:
     }
 
 
+def _merge_fixtures(first: dict, second: dict) -> dict:
+    rows = list(first.get("response") or [])
+    seen = {
+        ((row.get("fixture") or {}).get("id"), (row.get("fixture") or {}).get("date"))
+        for row in rows
+    }
+    for row in second.get("response") or []:
+        key = ((row.get("fixture") or {}).get("id"), (row.get("fixture") or {}).get("date"))
+        if key not in seen:
+            rows.append(row)
+            seen.add(key)
+    return {"response": rows}
+
+
 def fetch(key: str, now: datetime | None = None) -> dict:
     now = now or datetime.now(CHILE)
     found = pick_team(_get("/teams?search=" + urllib.parse.quote(TEAM), key))
@@ -125,6 +188,11 @@ def fetch(key: str, now: datetime | None = None) -> dict:
         raise SystemExit("No encontre el equipo masculino")
     season = now.astimezone(CHILE).year
     fixtures = _get(f"/fixtures?team={found}&season={season}", key)
+    try:
+        nxt = _get(f"/fixtures?team={found}&season={season + 1}", key)
+        fixtures = _merge_fixtures(fixtures, nxt)
+    except OSError:
+        pass
     standings = _get(f"/standings?league=265&season={season}", key)
     return build_payload(fixtures, standings, now)
 
@@ -144,8 +212,7 @@ def main() -> None:
     else:
         key = os.environ.get("APISPORTS_KEY", "")
         if not key:
-            print("APISPORTS_KEY no esta. No reescribo el JSON.")
-            return
+            raise SystemExit("APISPORTS_KEY no esta. No reescribo el JSON.")
         payload = fetch(key)
     text = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
     if args.out:

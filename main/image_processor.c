@@ -1354,6 +1354,95 @@ static esp_err_t display_row_sink(void *ctx, int y, const uint8_t *row)
     return display_manager_push_rgb_row(y, row, BOARD_HAL_DISPLAY_WIDTH);
 }
 
+typedef struct {
+    uint8_t *dst;
+    int width;
+} buffer_sink_ctx_t;
+
+static esp_err_t buffer_row_sink(void *ctx, int y, const uint8_t *row)
+{
+    buffer_sink_ctx_t *sink = (buffer_sink_ctx_t *) ctx;
+    memcpy(sink->dst + (size_t) y * (size_t) sink->width * 3, row, (size_t) sink->width * 3);
+    return ESP_OK;
+}
+
+esp_err_t image_processor_dither_rgb_buffer(uint8_t *rgb, int width, int height,
+                                            dither_algorithm_t dither_algorithm)
+{
+    if (!rgb || width <= 0 || height <= 0) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    load_calibrated_palette();
+
+    cdr_state_t cdr;
+    cdr_init(&cdr);
+
+    dither_state_t dither;
+    esp_err_t err = dither_init(&dither, width, dither_algorithm);
+    if (err != ESP_OK) {
+        return err;
+    }
+
+    uint8_t *row = (uint8_t *) heap_caps_malloc((size_t) width * 3, MALLOC_CAP_SPIRAM);
+    if (!row) {
+        row = (uint8_t *) malloc((size_t) width * 3);
+    }
+    if (!row) {
+        dither_free(&dither);
+        return ESP_ERR_NO_MEM;
+    }
+
+    for (int y = 0; y < height; y++) {
+        uint8_t *src = rgb + (size_t) y * (size_t) width * 3;
+        memcpy(row, src, (size_t) width * 3);
+        cdr_apply_row(&cdr, row, width);
+        dither_row(&dither, row);
+        memcpy(src, row, (size_t) width * 3);
+        if ((y & 7) == 0) {
+            vTaskDelay(1);
+        }
+    }
+
+    heap_caps_free(row);
+    dither_free(&dither);
+    return ESP_OK;
+}
+
+esp_err_t image_processor_cover_dither_rgb(const uint8_t *src, int src_w, int src_h, uint8_t *dst,
+                                           int dst_w, int dst_h,
+                                           dither_algorithm_t dither_algorithm)
+{
+    if (!src || !dst || src_w <= 0 || src_h <= 0 || dst_w <= 0 || dst_h <= 0) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    load_calibrated_palette();
+
+    geometry_t geo;
+    memset(&geo, 0, sizeof(geo));
+    geo.src = src;
+    geo.src_w = src_w;
+    geo.src_h = src_h;
+    geo.rotate = false;
+    geo.proc_w = dst_w;
+    geo.proc_h = dst_h;
+    geo.out_w = dst_w;
+    geo.out_h = dst_h;
+    geo.processing_order = true;
+    geo.fit = false;
+
+    float scale_x = (float) dst_w / (float) src_w;
+    float scale_y = (float) dst_h / (float) src_h;
+    geo.scale = fmaxf(scale_x, scale_y);
+    geo.off_x = ((int) (src_w * geo.scale) - dst_w) / 2;
+    geo.off_y = ((int) (src_h * geo.scale) - dst_h) / 2;
+    geo.box = geo.scale < 1.0f;
+
+    buffer_sink_ctx_t sink = {.dst = dst, .width = dst_w};
+    return run_stream(&geo, dither_algorithm, buffer_row_sink, &sink);
+}
+
 esp_err_t image_processor_process_to_display(const uint8_t *input_data, size_t input_size,
                                              image_format_t format,
                                              dither_algorithm_t dither_algorithm,

@@ -41,6 +41,12 @@ set(SOURCES
     "version.c"
     "wake_policy.c"
     "marco_schedule.c"
+    "marco_ink.c"
+    "marco_info.c"
+    "marco_text.c"
+    "marco_teams.c"
+    "marco_photo.c"
+    "fs_dirent.c"
     "marco.c"
     "wifi_qr.c"
     "wifi_manager.c"
@@ -91,3 +97,6 @@ idf_component_register(
 target_add_binary_data(${COMPONENT_LIB} "splash_data/splash.epdgz" BINARY)
 target_add_binary_data(${COMPONENT_LIB} "splash_data/setup_complete.epdgz" BINARY)
 target_add_binary_data(${COMPONENT_LIB} "splash_data/wifi_rejected.epdgz" BINARY)
+# Family placeholder photos (cover-cropped, no stretch). Prefer SD when present.
+target_add_binary_data(${COMPONENT_LIB} "splash_data/marco_vertical.jpg" BINARY)
+target_add_binary_data(${COMPONENT_LIB} "splash_data/marco_horizontal.jpg" BINARY)

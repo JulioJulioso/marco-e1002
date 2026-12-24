@@ -422,8 +422,8 @@ firmware_test(
 # temporary directory, so the relative mount point never collides
 firmware_test(
   album_manager_test
-  SOURCES test_album_manager.cpp ../main/album_manager.c ../main/album_name.c stubs/fake_nvs.cpp
-          stubs/fake_storage.c
+  SOURCES test_album_manager.cpp ../main/album_manager.c ../main/album_name.c ../main/fs_dirent.c
+          stubs/fake_nvs.cpp stubs/fake_storage.c
   DEFINES FS_MOUNT_POINT="album_root"
 )
 
@@ -439,6 +439,33 @@ firmware_test(
 firmware_test(
   ota_policy_test
   SOURCES test_ota_policy.cpp ../main/ota_policy.c ../main/version.c
+)
+
+# Dashboard palette: nearest Spectra ink and ordered dither for the photo box
+firmware_test(
+  marco_ink_test
+  SOURCES test_marco_ink.cpp ../main/marco_ink.c
+)
+
+# Football JSON and next-birthday rules, without the radio or the panel
+firmware_test(
+  marco_info_test
+  SOURCES test_marco_info.cpp ../main/marco_info.c ../main/marco_text.c ../main/marco_teams.c
+)
+
+# Test cycle photo_sec / dash_sec: enter once, do not redraw mid-phase
+firmware_test(
+  marco_schedule_test
+  SOURCES test_marco_schedule.cpp ../main/marco_schedule.c
+)
+
+# FAT d_type fallback used when listing albums and SD photos
+firmware_test(fs_dirent_test SOURCES test_fs_dirent.cpp ../main/fs_dirent.c)
+
+# Which album files marco rotates, and portrait vs landscape
+firmware_test(
+  marco_photo_test
+  SOURCES test_marco_photo.cpp ../main/marco_photo.c ../main/jpeg_header.c
 )
 
 # Which failed TLS handshakes were the server's certificate
@@ -478,4 +505,5 @@ firmware_test(
 firmware_test(
   image_routes_test
   SOURCES test_image_routes.cpp ../main/image_routes.c ../main/http_upload.c ../main/album_name.c
+          ../main/fs_dirent.c
 )

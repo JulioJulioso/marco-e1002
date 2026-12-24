@@ -54,6 +54,8 @@ The frame only joins 2.4 GHz networks. [WiFi Setup](docs/WIFI_SETUP.md) has the 
 
 Go to `http://photoframe.local` (or the frame's IP address) to upload photos and change settings. The frame is reachable while it is awake; press its wake button if it is sleeping.
 
+En el reTerminal E1002 de este repo, el tablero, los cumpleaños y el partido están en [docs/MARCO.md](docs/MARCO.md). Los cumpleaños se cargan en `http://<ip>/cumpleanos`.
+
 **Device password (optional):** off by default. Turn it on under **Settings > General > Advanced** to require a password for the web interface and the API. The image server, the Home Assistant integration and the app then need the same password. It keeps casual visitors on a shared network out; it is not strong protection, since it travels over plain HTTP. See [API.md → Authentication](docs/API.md#authentication), which also explains how to clear a forgotten password.
 
 ### Buttons

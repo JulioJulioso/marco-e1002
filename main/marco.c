@@ -1,17 +1,21 @@
 #include "marco.h"
 
+#include <ctype.h>
 #include <dirent.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <ctype.h>
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
 #include <time.h>
 
+#include "album_manager.h"
+#include "board_hal.h"
 #include "cJSON.h"
+#include "cake_icon.h"
 #include "config.h"
 #include "config_manager.h"
+#include "display_manager.h"
 #include "esp_crt_bundle.h"
 #include "esp_heap_caps.h"
 #include "esp_http_client.h"
@@ -20,17 +24,35 @@
 #include "esp_random.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "fs_dirent.h"
 #include "image_processor.h"
 #include "jpeg_decoder.h"
 #include "jpeg_header.h"
 #include "marco_font.h"
+#include "marco_info.h"
+#include "marco_ink.h"
+#include "marco_layout.h"
+#include "marco_photo.h"
 #include "marco_schedule.h"
-#include "board_hal.h"
+#include "marco_teams.h"
+#include "processing_settings.h"
 #include "storage.h"
+#include "udechile_logo.h"
+#include "weather_icons.h"
 #include "wifi_manager.h"
-#include "zlib.h"
 
-#define PHOTO_BOX_W 360
+#define PHOTO_BOX_W MARCO_PHOTO_W
+#define PHOTO_GAP_X MARCO_PHOTO_GAP_X
+#define TEXT_X MARCO_TEXT_X
+#define INK_BLUE_R 0
+#define INK_BLUE_G 0
+#define INK_BLUE_B 255
+#define INK_RED_R 255
+#define INK_RED_G 0
+#define INK_RED_B 0
+#define INK_YELLOW_R 255
+#define INK_YELLOW_G 255
+#define INK_YELLOW_B 0
 
 static const char *TAG = "marco";
 
@@ -54,7 +76,7 @@ static marco_sched_t sched = {
     .dash_sec = 5 * 60,
 };
 static char held[384];
-static char place_name[32] = "Quilpue";
+static char place_name[32] = "Quilpué";
 static char football_url[192] =
     "https://raw.githubusercontent.com/JulioJulioso/marco-e1002/main/data/udechile.json";
 static char ntfy_url[160];
@@ -73,9 +95,24 @@ RTC_DATA_ATTR static time_t rtc_phase_until;
 RTC_DATA_ATTR static int rtc_phase_is_dash;
 RTC_DATA_ATTR static char rtc_held[384];
 
-static const char *WEEKDAYS[] = {"dom", "lun", "mar", "mie", "jue", "vie", "sab"};
-static const char *MONTHS[] = {"ene", "feb", "mar", "abr", "may", "jun",
-                               "jul", "ago", "sep", "oct", "nov", "dic"};
+static const char *WEEKDAYS_FULL[] = {"Domingo", "Lunes",   "Martes", "Miércoles",
+                                      "Jueves",  "Viernes", "Sábado"};
+static const char *MONTHS_FULL[] = {"Enero",      "Febrero", "Marzo",     "Abril",
+                                    "Mayo",       "Junio",   "Julio",     "Agosto",
+                                    "Septiembre", "Octubre", "Noviembre", "Diciembre"};
+
+typedef struct {
+    int code;
+    int high;
+    int low;
+    int rain_pct;  // -1 if unknown
+    int ok;
+} weather_day_t;
+
+extern const uint8_t marco_vertical_jpg_start[] asm("_binary_marco_vertical_jpg_start");
+extern const uint8_t marco_vertical_jpg_end[] asm("_binary_marco_vertical_jpg_end");
+extern const uint8_t marco_horizontal_jpg_start[] asm("_binary_marco_horizontal_jpg_start");
+extern const uint8_t marco_horizontal_jpg_end[] asm("_binary_marco_horizontal_jpg_end");
 
 static void save_state(void)
 {
@@ -90,44 +127,56 @@ static void save_state(void)
     if (!file) {
         return;
     }
-    fprintf(file,
-            "held=%s\noverride_until=%lld\nrestore_pending=%d\nhas_held=%d\nphase_until=%lld\nphase_"
-            "is_dash=%d\n",
-            held, (long long) sched.override_until, sched.restore_pending, sched.has_held,
-            (long long) sched.phase_until, sched.phase_is_dash);
+    fprintf(
+        file,
+        "held=%s\noverride_until=%lld\nrestore_pending=%d\nhas_held=%d\nphase_until=%lld\nphase_"
+        "is_dash=%d\n",
+        held, (long long) sched.override_until, sched.restore_pending, sched.has_held,
+        (long long) sched.phase_until, sched.phase_is_dash);
     fclose(file);
 }
 
 static void load_state(void)
 {
+    int from_file = 0;
     FILE *file = fopen(STATE_PATH, "r");
-    if (!file) {
+    if (file) {
+        char line[320];
+        while (fgets(line, sizeof(line), file)) {
+            if (strncmp(line, "held=", 5) == 0) {
+                snprintf(held, sizeof(held), "%s", line + 5);
+                held[strcspn(held, "\r\n")] = '\0';
+            } else if (strncmp(line, "override_until=", 15) == 0) {
+                sched.override_until = (time_t) atoll(line + 15);
+            } else if (strncmp(line, "restore_pending=", 16) == 0) {
+                sched.restore_pending = atoi(line + 16);
+            } else if (strncmp(line, "has_held=", 9) == 0) {
+                sched.has_held = atoi(line + 9);
+            } else if (strncmp(line, "phase_until=", 12) == 0) {
+                sched.phase_until = (time_t) atoll(line + 12);
+            } else if (strncmp(line, "phase_is_dash=", 14) == 0) {
+                sched.phase_is_dash = atoi(line + 14);
+            }
+        }
+        fclose(file);
+        from_file = 1;
+    }
+    // RTC keeps the phase across deep sleep even when the SD write lagged.
+    if (rtc_phase_until != 0) {
+        sched.phase_until = rtc_phase_until;
+        sched.phase_is_dash = rtc_phase_is_dash;
         sched.override_until = rtc_override;
         sched.restore_pending = rtc_restore;
         sched.has_held = rtc_has_held;
-        sched.phase_until = rtc_phase_until;
-        sched.phase_is_dash = rtc_phase_is_dash;
-        snprintf(held, sizeof(held), "%s", rtc_held);
-        return;
-    }
-    char line[320];
-    while (fgets(line, sizeof(line), file)) {
-        if (strncmp(line, "held=", 5) == 0) {
-            snprintf(held, sizeof(held), "%s", line + 5);
-            held[strcspn(held, "\r\n")] = '\0';
-        } else if (strncmp(line, "override_until=", 15) == 0) {
-            sched.override_until = (time_t) atoll(line + 15);
-        } else if (strncmp(line, "restore_pending=", 16) == 0) {
-            sched.restore_pending = atoi(line + 16);
-        } else if (strncmp(line, "has_held=", 9) == 0) {
-            sched.has_held = atoi(line + 9);
-        } else if (strncmp(line, "phase_until=", 12) == 0) {
-            sched.phase_until = (time_t) atoll(line + 12);
-        } else if (strncmp(line, "phase_is_dash=", 14) == 0) {
-            sched.phase_is_dash = atoi(line + 14);
+        if (rtc_held[0]) {
+            snprintf(held, sizeof(held), "%s", rtc_held);
         }
+    } else if (!from_file) {
+        sched.override_until = rtc_override;
+        sched.restore_pending = rtc_restore;
+        sched.has_held = rtc_has_held;
+        snprintf(held, sizeof(held), "%s", rtc_held);
     }
-    fclose(file);
 }
 
 static int parse_hhmm(const char *text, int fallback)
@@ -227,22 +276,6 @@ static void load_config(void)
     cJSON_Delete(root);
 }
 
-void marco_init(void)
-{
-    load_config();
-    load_state();
-    config_manager_set_auto_update(false);
-    config_manager_set_auto_rotate(true);
-    if (storage_get_type() == STORAGE_TYPE_SDCARD) {
-        mkdir(FS_MOUNT_POINT "/images", 0775);
-        mkdir(H_DIR, 0775);
-        mkdir(V_DIR, 0775);
-    }
-    ready = 1;
-    ESP_LOGI(TAG, "Prueba: foto %d s, tablero %d s, boton %d min", sched.photo_sec, sched.dash_sec,
-             sched.button_min);
-}
-
 bool marco_is_enabled(void)
 {
     return ready;
@@ -288,12 +321,15 @@ static char *http_get(const char *url)
         .url = url,
         .timeout_ms = 15000,
         .crt_bundle_attach = esp_crt_bundle_attach,
+        .user_agent = "marco-e1002",
     };
     esp_http_client_handle_t client = esp_http_client_init(&config);
-    if (!client || esp_http_client_open(client, 0) != ESP_OK) {
-        if (client) {
-            esp_http_client_cleanup(client);
-        }
+    if (!client) {
+        return NULL;
+    }
+    esp_http_client_set_header(client, "Cache-Control", "no-cache");
+    if (esp_http_client_open(client, 0) != ESP_OK) {
+        esp_http_client_cleanup(client);
         return NULL;
     }
     esp_http_client_fetch_headers(client);
@@ -367,14 +403,141 @@ static void scan_dir(const char *dir, name_list_t *list)
     }
     struct dirent *entry;
     while ((entry = readdir(handle)) != NULL) {
-        if (!is_jpeg_name(entry->d_name) || entry->d_name[0] == '.') {
+        if (!fs_dirent_is_reg(dir, entry) || !is_jpeg_name(entry->d_name)) {
             continue;
         }
-        char full[320];
-        snprintf(full, sizeof(full), "%s/%s", dir, entry->d_name);
+        char full[512];
+        int n = snprintf(full, sizeof(full), "%s/%s", dir, entry->d_name);
+        if (n < 0 || n >= (int) sizeof(full)) {
+            continue;
+        }
         names_add(list, full);
     }
     closedir(handle);
+}
+
+static void write_bytes(const char *path, const uint8_t *data, size_t size)
+{
+    FILE *file = fopen(path, "wb");
+    if (!file) {
+        return;
+    }
+    fwrite(data, 1, size, file);
+    fclose(file);
+}
+
+static void seed_sd_photo(const char *dir, const char *name, const uint8_t *data, size_t size)
+{
+    name_list_t files = {0};
+    char path[320];
+    scan_dir(dir, &files);
+    if (files.count == 0 && data && size > 100) {
+        snprintf(path, sizeof(path), "%s/%s", dir, name);
+        write_bytes(path, data, size);
+    }
+    names_free(&files);
+}
+
+static void ensure_sd_layout(void)
+{
+    FILE *cfg;
+    if (storage_get_type() != STORAGE_TYPE_SDCARD) {
+        return;
+    }
+    mkdir(FS_MOUNT_POINT "/images", 0775);
+    mkdir(H_DIR, 0775);
+    mkdir(V_DIR, 0775);
+    cfg = fopen(MARCO_JSON, "rb");
+    if (!cfg) {
+        cfg = fopen(MARCO_JSON, "wb");
+        if (cfg) {
+            fputs(
+                "{\n"
+                "  \"timezone\": \"CLT4CLST,M9.1.6/24,M4.1.6/24\",\n"
+                "  \"dash_start\": \"21:30\",\n"
+                "  \"dash_end\": \"23:00\",\n"
+                "  \"button_minutes\": 5,\n"
+                "  \"photo_mode\": \"shuffle\",\n"
+                "  \"place_name\": \"Quilpué\",\n"
+                "  \"latitude\": -33.047,\n"
+                "  \"longitude\": -71.443,\n"
+                "  \"temp_offset_c\": 0.0,\n"
+                "  \"football_url\": "
+                "\"https://raw.githubusercontent.com/JulioJulioso/marco-e1002/main/data/"
+                "udechile.json\",\n"
+                "  \"ntfy_url\": \"\"\n"
+                "}\n",
+                cfg);
+            fclose(cfg);
+        }
+    } else {
+        fclose(cfg);
+    }
+    seed_sd_photo(H_DIR, "familia.jpg", marco_horizontal_jpg_start,
+                  (size_t) (marco_horizontal_jpg_end - marco_horizontal_jpg_start));
+    seed_sd_photo(V_DIR, "familia.jpg", marco_vertical_jpg_start,
+                  (size_t) (marco_vertical_jpg_end - marco_vertical_jpg_start));
+}
+
+void marco_init(void)
+{
+    ensure_sd_layout();
+    load_config();
+    load_state();
+    config_manager_set_auto_update(false);
+    config_manager_set_auto_rotate(true);
+    ready = 1;
+    ESP_LOGI(TAG, "Prueba: foto %d s, tablero %d s, boton %d min", sched.photo_sec, sched.dash_sec,
+             sched.button_min);
+}
+
+static void scan_album_photos(int want_portrait, name_list_t *list)
+{
+    char **albums = NULL;
+    int count = 0;
+    if (album_manager_list_albums(&albums, &count) != ESP_OK) {
+        return;
+    }
+    for (int i = 0; i < count; i++) {
+        char album_path[256];
+        DIR *handle;
+        struct dirent *entry;
+        if (!albums[i] || strcmp(albums[i], "horizontal") == 0 ||
+            strcmp(albums[i], "vertical") == 0) {
+            continue;
+        }
+        if (album_manager_get_album_path(albums[i], album_path, sizeof(album_path)) != ESP_OK) {
+            continue;
+        }
+        handle = opendir(album_path);
+        if (!handle) {
+            continue;
+        }
+        while ((entry = readdir(handle)) != NULL) {
+            char full[512];
+            bool portrait = false;
+            int n;
+            if (!fs_dirent_is_reg(album_path, entry) || !marco_photo_album_name(entry->d_name)) {
+                continue;
+            }
+            n = snprintf(full, sizeof(full), "%s/%s", album_path, entry->d_name);
+            if (n < 0 || n >= (int) sizeof(full)) {
+                continue;
+            }
+            if (!marco_photo_file_portrait(full, &portrait) || portrait != want_portrait) {
+                continue;
+            }
+            names_add(list, full);
+        }
+        closedir(handle);
+    }
+    album_manager_free_album_list(albums, count);
+}
+
+static void collect_photos(int want_portrait, name_list_t *list)
+{
+    scan_dir(want_portrait ? V_DIR : H_DIR, list);
+    scan_album_photos(want_portrait, list);
 }
 
 static int path_cmp(const void *a, const void *b)
@@ -424,10 +587,11 @@ static void load_deck(const char *path, int *index, name_list_t *list)
     fclose(file);
 }
 
-static esp_err_t pick_photo(const char *dir, const char *deck, int advance, char *out, size_t out_len)
+static esp_err_t pick_photo(int want_portrait, const char *deck, int advance, char *out,
+                            size_t out_len)
 {
     name_list_t files = {0};
-    scan_dir(dir, &files);
+    collect_photos(want_portrait, &files);
     if (files.count == 0) {
         return ESP_ERR_NOT_FOUND;
     }
@@ -496,8 +660,8 @@ static esp_err_t show_file(const char *path)
     }
     fclose(file);
     image_format_t format = image_processor_detect_format_buffer(data, (size_t) size);
-    esp_err_t err = image_processor_process_to_display(data, (size_t) size, format,
-                                                       DITHER_FLOYD_STEINBERG, NULL);
+    esp_err_t err = image_processor_process_to_display(
+        data, (size_t) size, format, processing_settings_get_dithering_algorithm(), NULL);
     heap_caps_free(data);
     if (err == ESP_ERR_NOT_FINISHED) {
         return ESP_OK;
@@ -505,20 +669,86 @@ static esp_err_t show_file(const char *path)
     return err;
 }
 
+static void draw_text(uint8_t *canvas, int width, int height, int x, int y, const char *text,
+                      uint8_t r, uint8_t g, uint8_t b, int max_x);
+
+static esp_err_t show_embedded_horizontal(void)
+{
+    size_t size = (size_t) (marco_horizontal_jpg_end - marco_horizontal_jpg_start);
+    if (size < 100) {
+        return ESP_ERR_NOT_FOUND;
+    }
+    esp_err_t err =
+        image_processor_process_to_display(marco_horizontal_jpg_start, size, IMAGE_FORMAT_JPG,
+                                           processing_settings_get_dithering_algorithm(), NULL);
+    if (err == ESP_ERR_NOT_FINISHED) {
+        err = ESP_OK;
+    }
+    if (err == ESP_OK) {
+        held[0] = '\0';
+        sched.has_held = 1;
+    }
+    return err;
+}
+
+static esp_err_t show_pattern_photo(void)
+{
+    int width = epaper_get_width();
+    int height = epaper_get_height();
+    if (width < 100 || height < 100) {
+        width = 800;
+        height = 480;
+    }
+    size_t bytes = (size_t) width * (size_t) height * 3;
+    uint8_t *canvas = heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!canvas) {
+        return ESP_ERR_NO_MEM;
+    }
+    for (int y = 0; y < height; y++) {
+        for (int x = 0; x < width; x++) {
+            int band = (x / 40) & 1;
+            uint8_t *px = canvas + ((size_t) y * (size_t) width + (size_t) x) * 3;
+            if (band) {
+                px[0] = INK_BLUE_R;
+                px[1] = INK_BLUE_G;
+                px[2] = INK_BLUE_B;
+            } else {
+                px[0] = 255;
+                px[1] = 255;
+                px[2] = 255;
+            }
+        }
+    }
+    draw_text(canvas, width, height, 40, height / 2 - MARCO_FONT_HEIGHT, "Foto horizontal", 0, 0, 0,
+              width - 8);
+    draw_text(canvas, width, height, 40, height / 2 + 8, "Pon JPEGs en images/horizontal", 0, 0, 0,
+              width - 8);
+    esp_err_t err = display_manager_show_rgb_buffer(canvas, width, height);
+    heap_caps_free(canvas);
+    held[0] = '\0';
+    sched.has_held = 1;
+    return err;
+}
+
 static esp_err_t show_next_horizontal(void)
 {
     char path[320];
-    esp_err_t err = pick_photo(H_DIR, H_DECK, 1, path, sizeof(path));
-    if (err != ESP_OK) {
-        return err;
-    }
-    err = show_file(path);
+    esp_err_t err = pick_photo(0, H_DECK, 1, path, sizeof(path));
     if (err == ESP_OK) {
-        snprintf(held, sizeof(held), "%s", path);
-        sched.has_held = 1;
-        save_state();
+        err = show_file(path);
+        if (err == ESP_OK) {
+            snprintf(held, sizeof(held), "%s", path);
+            sched.has_held = 1;
+            save_state();
+            return ESP_OK;
+        }
     }
-    return err;
+    if (show_embedded_horizontal() == ESP_OK) {
+        return ESP_OK;
+    }
+    // Without SD photos the cycle still has to leave the dashboard so the
+    // 5/20 minute test is visible.
+    return show_pattern_photo();
 }
 
 static esp_err_t show_held(void)
@@ -555,7 +785,8 @@ static uint32_t utf8_next(const char **text)
         return cp;
     }
     if ((*p & 0xF0) == 0xE0 && p[1] && p[2]) {
-        uint32_t cp = ((uint32_t) (*p & 0x0F) << 12) | ((uint32_t) (p[1] & 0x3F) << 6) | (p[2] & 0x3F);
+        uint32_t cp =
+            ((uint32_t) (*p & 0x0F) << 12) | ((uint32_t) (p[1] & 0x3F) << 6) | (p[2] & 0x3F);
         *text += 3;
         return cp;
     }
@@ -581,6 +812,9 @@ static void draw_text(uint8_t *canvas, int width, int height, int x, int y, cons
         if (glyph) {
             int bytes_per_row = (glyph->w + 7) / 8;
             for (int row = 0; row < glyph->h && y + row < height; row++) {
+                if (y + row < 0) {
+                    continue;
+                }
                 for (int col = 0; col < glyph->w && pen + col < width; col++) {
                     uint8_t byte = glyph->bits[row * bytes_per_row + col / 8];
                     if (byte & (0x80 >> (col % 8))) {
@@ -596,58 +830,8 @@ static void draw_text(uint8_t *canvas, int width, int height, int x, int y, cons
     }
 }
 
-static void blit_contain(uint8_t *canvas, int width, int height, const uint8_t *src, int sw, int sh)
-{
-    if (sw <= 0 || sh <= 0) {
-        return;
-    }
-    float scale = (float) PHOTO_BOX_W / (float) sw;
-    float scale_h = (float) height / (float) sh;
-    if (scale_h < scale) {
-        scale = scale_h;
-    }
-    int dw = (int) (sw * scale);
-    int dh = (int) (sh * scale);
-    if (dw < 1) {
-        dw = 1;
-    }
-    if (dh < 1) {
-        dh = 1;
-    }
-    int ox = (PHOTO_BOX_W - dw) / 2;
-    int oy = (height - dh) / 2;
-    for (int y = 0; y < dh; y++) {
-        int sy = y * sh / dh;
-        for (int x = 0; x < dw; x++) {
-            int sx = x * sw / dw;
-            const uint8_t *from = src + (sy * sw + sx) * 3;
-            uint8_t *to = canvas + ((oy + y) * width + ox + x) * 3;
-            to[0] = from[0];
-            to[1] = from[1];
-            to[2] = from[2];
-        }
-    }
-}
-
-static int contains_ci(const char *text, const char *needle)
-{
-    if (!text || !needle) {
-        return 0;
-    }
-    size_t nlen = strlen(needle);
-    for (const char *p = text; *p; p++) {
-        size_t i = 0;
-        while (i < nlen && p[i] && tolower((unsigned char) p[i]) == tolower((unsigned char) needle[i])) {
-            i++;
-        }
-        if (i == nlen) {
-            return 1;
-        }
-    }
-    return 0;
-}
-
-static esp_err_t decode_jpeg(const uint8_t *data, size_t size, uint8_t **rgb, int *width, int *height)
+static esp_err_t decode_jpeg(const uint8_t *data, size_t size, uint8_t **rgb, int *width,
+                             int *height)
 {
     int original_w = 0, original_h = 0;
     esp_jpeg_image_cfg_t cfg = {.indata = (uint8_t *) data,
@@ -659,7 +843,11 @@ static esp_err_t decode_jpeg(const uint8_t *data, size_t size, uint8_t **rgb, in
         !jpeg_header_frame_size(data, size, &original_w, &original_h)) {
         return ESP_FAIL;
     }
-    if (original_w > 1000 || original_h > 1000) {
+    // Keep the same decode headroom as PhotoFrame (2x / 4x the panel), so a
+    // 1600 px SD photo is not halved before the cover crop.
+    if (original_w > 800 * 4 || original_h > 480 * 4) {
+        cfg.out_scale = JPEG_IMAGE_SCALE_1_4;
+    } else if (original_w > 800 * 2 || original_h > 480 * 2) {
         cfg.out_scale = JPEG_IMAGE_SCALE_1_2;
     }
     int div = 1 << cfg.out_scale;
@@ -680,200 +868,83 @@ static esp_err_t decode_jpeg(const uint8_t *data, size_t size, uint8_t **rgb, in
     return ESP_OK;
 }
 
-static void be32(uint8_t *out, uint32_t value)
-{
-    out[0] = (uint8_t) (value >> 24);
-    out[1] = (uint8_t) (value >> 16);
-    out[2] = (uint8_t) (value >> 8);
-    out[3] = (uint8_t) value;
-}
-
-static esp_err_t rgb_to_png(const uint8_t *rgb, int width, int height, uint8_t **out, size_t *out_len)
-{
-    size_t raw_len = (size_t) (width * 3 + 1) * (size_t) height;
-    uint8_t *raw = heap_caps_malloc(raw_len, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!raw) {
-        return ESP_ERR_NO_MEM;
-    }
-    for (int y = 0; y < height; y++) {
-        uint8_t *row = raw + (size_t) y * (width * 3 + 1);
-        row[0] = 0;
-        memcpy(row + 1, rgb + (size_t) y * width * 3, (size_t) width * 3);
-    }
-    uLongf bound = compressBound((uLong) raw_len);
-    uint8_t *zbuf = heap_caps_malloc(bound, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!zbuf || compress2(zbuf, &bound, raw, (uLong) raw_len, 1) != Z_OK) {
-        heap_caps_free(raw);
-        heap_caps_free(zbuf);
-        return ESP_FAIL;
-    }
-    heap_caps_free(raw);
-    size_t total = 8 + 12 + 13 + 12 + bound + 12;
-    uint8_t *png = malloc(total);
-    if (!png) {
-        heap_caps_free(zbuf);
-        return ESP_ERR_NO_MEM;
-    }
-    static const uint8_t sig[8] = {137, 80, 78, 71, 13, 10, 26, 10};
-    memcpy(png, sig, 8);
-    uint8_t *cursor = png + 8;
-    uint8_t ihdr[13];
-    be32(ihdr, (uint32_t) width);
-    be32(ihdr + 4, (uint32_t) height);
-    ihdr[8] = 8;
-    ihdr[9] = 2;
-    ihdr[10] = 0;
-    ihdr[11] = 0;
-    ihdr[12] = 0;
-    uint8_t *chunk = cursor;
-    be32(chunk, 13);
-    memcpy(chunk + 4, "IHDR", 4);
-    memcpy(chunk + 8, ihdr, 13);
-    be32(chunk + 21, (uint32_t) crc32(0, chunk + 4, 17));
-    cursor += 25;
-    chunk = cursor;
-    be32(chunk, (uint32_t) bound);
-    memcpy(chunk + 4, "IDAT", 4);
-    memcpy(chunk + 8, zbuf, bound);
-    be32(chunk + 8 + bound, (uint32_t) crc32(0, chunk + 4, 4 + bound));
-    cursor += 12 + bound;
-    heap_caps_free(zbuf);
-    chunk = cursor;
-    be32(chunk, 0);
-    memcpy(chunk + 4, "IEND", 4);
-    be32(chunk + 8, (uint32_t) crc32(0, chunk + 4, 4));
-    *out = png;
-    *out_len = (size_t) (cursor + 12 - png);
-    return ESP_OK;
-}
-
-static const char *weather_word(int code)
-{
-    if (code == 0) {
-        return "despejado";
-    }
-    if (code == 45 || code == 48) {
-        return "niebla";
-    }
-    if (code >= 71 && code <= 77) {
-        return "nieve";
-    }
-    if (code >= 80 && code <= 82) {
-        return "chubascos";
-    }
-    if (code >= 95) {
-        return "tormenta";
-    }
-    if (code >= 51 && code <= 67) {
-        return "lluvia";
-    }
-    return "nublado";
-}
-
-static time_t parse_local(const char *text)
-{
-    int year, month, day, hour = 0, minute = 0;
-    if (!text || sscanf(text, "%d-%d-%dT%d:%d", &year, &month, &day, &hour, &minute) < 3) {
-        return 0;
-    }
-    struct tm when = {.tm_year = year - 1900,
-                      .tm_mon = month - 1,
-                      .tm_mday = day,
-                      .tm_hour = hour,
-                      .tm_min = minute};
-    return mktime(&when);
-}
-
 static int valid_day(int month, int day)
 {
     static const int length[] = {0, 31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
     return month >= 1 && month <= 12 && day >= 1 && day <= length[month];
 }
 
-static void birthday_line(char *out, size_t out_len)
+static char *read_file(const char *path, long max_size)
 {
-    out[0] = '\0';
-    FILE *file = fopen(BIRTHDAYS_PATH, "rb");
+    FILE *file = fopen(path, "rb");
     if (!file) {
-        return;
+        return NULL;
     }
     fseek(file, 0, SEEK_END);
     long size = ftell(file);
     fseek(file, 0, SEEK_SET);
-    if (size <= 0 || size > 16384) {
+    if (size <= 0 || size > max_size) {
         fclose(file);
-        return;
+        return NULL;
     }
     char *text = malloc((size_t) size + 1);
     if (!text) {
         fclose(file);
-        return;
+        return NULL;
     }
-    fread(text, 1, (size_t) size, file);
+    if (fread(text, 1, (size_t) size, file) != (size_t) size) {
+        free(text);
+        fclose(file);
+        return NULL;
+    }
     text[size] = '\0';
     fclose(file);
-    cJSON *root = cJSON_Parse(text);
-    free(text);
-    if (!cJSON_IsArray(root)) {
-        cJSON_Delete(root);
+    return text;
+}
+
+static void birthday_line(char *out, size_t out_len)
+{
+    out[0] = '\0';
+    char *text = read_file(BIRTHDAYS_PATH, 16384);
+    if (!text) {
         return;
     }
     time_t now = time(NULL);
     struct tm local;
     localtime_r(&now, &local);
-    int soon = 32;
-    cJSON *item;
-    cJSON_ArrayForEach(item, root)
-    {
-        cJSON *month = cJSON_GetObjectItem(item, "month");
-        cJSON *day = cJSON_GetObjectItem(item, "day");
-        if (!cJSON_IsNumber(month) || !cJSON_IsNumber(day)) {
-            continue;
-        }
-        if (month->valueint == local.tm_mon + 1 && day->valueint >= local.tm_mday &&
-            day->valueint < soon) {
-            soon = day->valueint;
-        }
-    }
-    if (soon == 32) {
-        cJSON_Delete(root);
-        return;
-    }
-    char names[120] = {0};
-    cJSON_ArrayForEach(item, root)
-    {
-        cJSON *month = cJSON_GetObjectItem(item, "month");
-        cJSON *day = cJSON_GetObjectItem(item, "day");
-        cJSON *name = cJSON_GetObjectItem(item, "name");
-        if (!cJSON_IsNumber(month) || !cJSON_IsNumber(day) || !cJSON_IsString(name)) {
-            continue;
-        }
-        if (month->valueint == local.tm_mon + 1 && day->valueint == soon) {
-            if (names[0]) {
-                strncat(names, ", ", sizeof(names) - strlen(names) - 1);
-            }
-            strncat(names, name->valuestring, sizeof(names) - strlen(names) - 1);
-        }
-    }
-    const char *when = soon == local.tm_mday ? "hoy" : MONTHS[soon > 0 && soon <= 31 ? local.tm_mon : 0];
-    if (soon == local.tm_mday) {
-        snprintf(out, out_len, "Cumple  %s  hoy", names);
-    } else {
-        snprintf(out, out_len, "Cumple  %s  %d %s", names, soon, MONTHS[local.tm_mon]);
-    }
-    (void) when;
-    cJSON_Delete(root);
+    marco_birthday_line(text, local.tm_year + 1900, local.tm_mon + 1, local.tm_mday, out, out_len);
+    free(text);
 }
 
-static int load_weather(char *tomorrow, size_t tomorrow_len, char *today, size_t today_len)
+static void fill_weather_day(weather_day_t *day, cJSON *high, cJSON *low, cJSON *code, cJSON *rain)
 {
-    tomorrow[0] = '\0';
-    today[0] = '\0';
-    char url[256];
-    snprintf(url, sizeof(url),
-             "https://api.open-meteo.com/v1/forecast?latitude=%.4f&longitude=%.4f"
-             "&daily=weather_code,temperature_2m_max,temperature_2m_min&timezone=auto&forecast_days=2",
-             latitude, longitude);
+    day->ok = 0;
+    day->rain_pct = -1;
+    day->code = 3;
+    if (!high || !low || !code) {
+        return;
+    }
+    day->high = (int) (high->valuedouble + 0.5);
+    day->low = (int) (low->valuedouble + 0.5);
+    day->code = code->valueint;
+    if (cJSON_IsNumber(rain)) {
+        day->rain_pct = (int) (rain->valuedouble + 0.5);
+    }
+    day->ok = 1;
+}
+
+static int load_weather(weather_day_t *today, weather_day_t *tomorrow)
+{
+    memset(today, 0, sizeof(*today));
+    memset(tomorrow, 0, sizeof(*tomorrow));
+    today->rain_pct = tomorrow->rain_pct = -1;
+    char url[320];
+    snprintf(
+        url, sizeof(url),
+        "https://api.open-meteo.com/v1/forecast?latitude=%.4f&longitude=%.4f"
+        "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max"
+        "&timezone=auto&forecast_days=2",
+        latitude, longitude);
     char *body = NULL;
     if (wifi_manager_is_connected()) {
         body = http_get(url);
@@ -912,122 +983,220 @@ static int load_weather(char *tomorrow, size_t tomorrow_len, char *today, size_t
     cJSON *high = cJSON_GetObjectItem(daily, "temperature_2m_max");
     cJSON *low = cJSON_GetObjectItem(daily, "temperature_2m_min");
     cJSON *codes = cJSON_GetObjectItem(daily, "weather_code");
+    cJSON *rain = cJSON_GetObjectItem(daily, "precipitation_probability_max");
     if (!cJSON_IsArray(high) || cJSON_GetArraySize(high) < 2) {
         cJSON_Delete(root);
         return 0;
     }
-    cJSON *h0 = cJSON_GetArrayItem(high, 0);
-    cJSON *h1 = cJSON_GetArrayItem(high, 1);
-    cJSON *n0 = cJSON_GetArrayItem(low, 0);
-    cJSON *n1 = cJSON_GetArrayItem(low, 1);
-    cJSON *c0 = cJSON_GetArrayItem(codes, 0);
-    cJSON *c1 = cJSON_GetArrayItem(codes, 1);
-    if (!h0 || !h1 || !n0 || !n1 || !c0 || !c1) {
-        cJSON_Delete(root);
+    fill_weather_day(today, cJSON_GetArrayItem(high, 0), cJSON_GetArrayItem(low, 0),
+                     cJSON_GetArrayItem(codes, 0),
+                     cJSON_IsArray(rain) ? cJSON_GetArrayItem(rain, 0) : NULL);
+    fill_weather_day(tomorrow, cJSON_GetArrayItem(high, 1), cJSON_GetArrayItem(low, 1),
+                     cJSON_GetArrayItem(codes, 1),
+                     cJSON_IsArray(rain) ? cJSON_GetArrayItem(rain, 1) : NULL);
+    cJSON_Delete(root);
+    return today->ok || tomorrow->ok;
+}
+
+static void load_football(marco_football_t *out)
+{
+    char *fetched = NULL;
+    char *cached = read_file(FOOTBALL_CACHE, 48000);
+    if (wifi_manager_is_connected() && football_url[0]) {
+        char url[240];
+        const char *sep = strchr(football_url, '?') ? "&" : "?";
+        snprintf(url, sizeof(url), "%s%smarco=%ld", football_url, sep, (long) time(NULL));
+        fetched = http_get(url);
+    }
+    time_t now = time(NULL);
+    const char *chosen = marco_football_choose(fetched, cached, now);
+    if (chosen && chosen == fetched) {
+        FILE *cache = fopen(FOOTBALL_CACHE, "w");
+        if (cache) {
+            fputs(fetched, cache);
+            fclose(cache);
+        }
+    }
+    marco_football_from_json(chosen, now, out);
+    marco_football_fit(out, MARCO_TEXT_MAX_X - (MARCO_TEXT_X + MARCO_LOGO_INFO_X + MARCO_VS_GAP_X),
+                       MARCO_TEXT_MAX_X - MARCO_TEXT_X);
+    free(fetched);
+    free(cached);
+}
+
+static void paint(uint8_t *canvas, int width, int x, int y, uint8_t r, uint8_t g, uint8_t b)
+{
+    uint8_t *px = canvas + ((size_t) y * (size_t) width + (size_t) x) * 3;
+    px[0] = r;
+    px[1] = g;
+    px[2] = b;
+}
+
+static void rule(uint8_t *canvas, int width, int x, int y, int x1)
+{
+    for (int i = x; i < x1; i++) {
+        paint(canvas, width, i, y, 0, 0, 0);
+    }
+}
+
+static void paint_divider(uint8_t *canvas, int width, int height)
+{
+    for (int y = 0; y < height; y++) {
+        paint(canvas, width, PHOTO_GAP_X, y, INK_BLUE_R, INK_BLUE_G, INK_BLUE_B);
+        if (PHOTO_GAP_X + 1 < width) {
+            paint(canvas, width, PHOTO_GAP_X + 1, y, INK_BLUE_R, INK_BLUE_G, INK_BLUE_B);
+        }
+    }
+}
+
+static void fill_rect(uint8_t *canvas, int width, int x0, int y0, int x1, int y1, uint8_t r,
+                      uint8_t g, uint8_t b)
+{
+    for (int y = y0; y < y1; y++) {
+        for (int x = x0; x < x1; x++) {
+            paint(canvas, width, x, y, r, g, b);
+        }
+    }
+}
+
+static void paint_photo_placeholder(uint8_t *canvas, int width, int height)
+{
+    // Soft edge-to-edge field (no thick passe-partout). Family dashboards like
+    // Joan / Pixari keep the photo plane flush with the panel edge.
+    for (int y = 0; y < height; y++) {
+        for (int x = 0; x < PHOTO_BOX_W && x < width; x++) {
+            int band = ((x / 24) + (y / 24)) & 1;
+            paint(canvas, width, x, y, band ? 255 : 230, band ? 255 : 230, band ? 255 : 240);
+        }
+    }
+    marco_dither_rect(canvas, width, 0, 0, PHOTO_BOX_W, height);
+    draw_text(canvas, width, height, 24, height - MARCO_FONT_HEIGHT - 16, "Foto vertical", 0, 0, 0,
+              PHOTO_BOX_W - 8);
+}
+
+static void blit_rgb_icon(uint8_t *canvas, int width, int x, int y, const uint8_t *rgb, int iw,
+                          int ih)
+{
+    for (int row = 0; row < ih; row++) {
+        for (int col = 0; col < iw; col++) {
+            const uint8_t *px = rgb + ((size_t) row * (size_t) iw + (size_t) col) * 3;
+            paint(canvas, width, x + col, y + row, px[0], px[1], px[2]);
+        }
+    }
+}
+
+static void draw_weather_icon(uint8_t *canvas, int width, int height, int x, int y, int code)
+{
+    (void) height;
+    // MIT Meteocons flat icons, quantized to Spectra.
+    blit_rgb_icon(canvas, width, x, y, weather_icon_rgb_for_code(code), WEATHER_ICON_W,
+                  WEATHER_ICON_H);
+}
+
+// Official U. de Chile mark (PNG quantized to Spectra), 48x48.
+static void draw_u_logo(uint8_t *canvas, int width, int x, int y)
+{
+    for (int row = 0; row < UDECHILE_LOGO_H; row++) {
+        for (int col = 0; col < UDECHILE_LOGO_W; col++) {
+            const uint8_t *px = udechile_logo_rgb + ((size_t) row * UDECHILE_LOGO_W + col) * 3;
+            paint(canvas, width, x + col, y + row, px[0], px[1], px[2]);
+        }
+    }
+}
+
+static int blit_portrait_jpeg(uint8_t *canvas, int width, int height, const uint8_t *jpg,
+                              size_t size)
+{
+    uint8_t *rgb = NULL;
+    int sw = 0, sh = 0;
+    if (decode_jpeg(jpg, size, &rgb, &sw, &sh) != ESP_OK) {
         return 0;
     }
-    snprintf(tomorrow, tomorrow_len, "Manana  %d / %d  %s", (int) (h1->valuedouble + 0.5),
-             (int) (n1->valuedouble + 0.5), weather_word(c1->valueint));
-    snprintf(today, today_len, "Hoy  %d / %d  %s", (int) (h0->valuedouble + 0.5),
-             (int) (n0->valuedouble + 0.5), weather_word(c0->valueint));
-    cJSON_Delete(root);
+    size_t box_bytes = (size_t) PHOTO_BOX_W * (size_t) height * 3;
+    uint8_t *box = heap_caps_malloc(box_bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!box) {
+        heap_caps_free(rgb);
+        return 0;
+    }
+    // Same cover crop, resample, CDR and error diffusion as full-screen photos.
+    esp_err_t dither_err = image_processor_cover_dither_rgb(
+        rgb, sw, sh, box, PHOTO_BOX_W, height, processing_settings_get_dithering_algorithm());
+    heap_caps_free(rgb);
+    if (dither_err != ESP_OK) {
+        heap_caps_free(box);
+        return 0;
+    }
+    for (int y = 0; y < height; y++) {
+        memcpy(canvas + (size_t) y * (size_t) width * 3, box + (size_t) y * PHOTO_BOX_W * 3,
+               (size_t) PHOTO_BOX_W * 3);
+    }
+    heap_caps_free(box);
     return 1;
 }
 
-static void load_football(char lines[][96], int *count)
+static int load_portrait(uint8_t *canvas, int width, int height)
 {
-    *count = 0;
-    char *body = NULL;
-    if (wifi_manager_is_connected() && football_url[0]) {
-        body = http_get(football_url);
-        if (body) {
-            FILE *cache = fopen(FOOTBALL_CACHE, "w");
-            if (cache) {
-                fputs(body, cache);
-                fclose(cache);
+    char portrait[320];
+    if (pick_photo(1, V_DECK, 1, portrait, sizeof(portrait)) == ESP_OK) {
+        FILE *file = fopen(portrait, "rb");
+        if (file) {
+            fseek(file, 0, SEEK_END);
+            long size = ftell(file);
+            fseek(file, 0, SEEK_SET);
+            uint8_t *jpg =
+                size > 0 && size < 2 * 1024 * 1024
+                    ? heap_caps_malloc((size_t) size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
+                    : NULL;
+            int ok = 0;
+            if (jpg && fread(jpg, 1, (size_t) size, file) == (size_t) size) {
+                ok = blit_portrait_jpeg(canvas, width, height, jpg, (size_t) size);
+            }
+            heap_caps_free(jpg);
+            fclose(file);
+            if (ok) {
+                return 1;
             }
         }
     }
-    if (!body) {
-        FILE *cache = fopen(FOOTBALL_CACHE, "rb");
-        if (!cache) {
-            return;
-        }
-        fseek(cache, 0, SEEK_END);
-        long size = ftell(cache);
-        fseek(cache, 0, SEEK_SET);
-        if (size <= 0 || size > 48000) {
-            fclose(cache);
-            return;
-        }
-        body = malloc((size_t) size + 1);
-        if (!body) {
-            fclose(cache);
-            return;
-        }
-        fread(body, 1, (size_t) size, cache);
-        body[size] = '\0';
-        fclose(cache);
+    size_t embedded = (size_t) (marco_vertical_jpg_end - marco_vertical_jpg_start);
+    if (embedded > 100) {
+        return blit_portrait_jpeg(canvas, width, height, marco_vertical_jpg_start, embedded);
     }
-    cJSON *root = cJSON_Parse(body);
-    free(body);
-    time_t updated = parse_local(cJSON_GetStringValue(cJSON_GetObjectItem(root, "updated")));
+    return 0;
+}
+
+static void format_today_date(char *out, size_t out_len)
+{
     time_t now = time(NULL);
-    if (updated == 0 || now - updated > 3 * 86400) {
-        cJSON_Delete(root);
-        return;
-    }
-    cJSON *next = cJSON_GetObjectItem(root, "next");
-    cJSON *previous = cJSON_GetObjectItem(root, "previous");
-    time_t kick = 0;
-    if (cJSON_IsObject(next)) {
-        kick = parse_local(cJSON_GetStringValue(cJSON_GetObjectItem(next, "kickoff")));
-    }
-    if (cJSON_IsObject(next) && kick > now) {
-        const char *opponent = cJSON_GetStringValue(cJSON_GetObjectItem(next, "opponent"));
-        const char *competition = cJSON_GetStringValue(cJSON_GetObjectItem(next, "competition"));
-        struct tm when;
-        localtime_r(&kick, &when);
-        snprintf(lines[(*count)++], 96, "Universidad de Chile");
-        if (*count >= 6) {
-            cJSON_Delete(root);
-            return;
+    struct tm local;
+    localtime_r(&now, &local);
+    snprintf(out, out_len, "%s %d de %s %d", WEEKDAYS_FULL[local.tm_wday], local.tm_mday,
+             MONTHS_FULL[local.tm_mon], local.tm_year + 1900);
+}
+
+#define LINE_STEP MARCO_LINE_STEP
+
+static void draw_weather_column(uint8_t *canvas, int width, int height, int x, int y, int max_x,
+                                const char *label, const weather_day_t *day)
+{
+    draw_weather_icon(canvas, width, height, x + 4, y, day && day->ok ? day->code : 3);
+    int ty = y + WEATHER_ICON_H + MARCO_WEATHER_ICON_GAP_Y;
+    draw_text(canvas, width, height, x, ty, label, 0, 0, 0, max_x);
+    ty += LINE_STEP;
+    if (day && day->ok) {
+        char temps[32];
+        // Column is ~208 px; "min 15 / max 32" overflows the bitmap font.
+        snprintf(temps, sizeof(temps), "min%d / max%d", day->low, day->high);
+        draw_text(canvas, width, height, x, ty, temps, 0, 0, 0, max_x);
+        ty += LINE_STEP;
+        if (day->rain_pct >= 0) {
+            char rain[24];
+            snprintf(rain, sizeof(rain), "Lluvia %d%%", day->rain_pct);
+            draw_text(canvas, width, height, x, ty, rain, 0, 0, 0, max_x);
         }
-        snprintf(lines[(*count)++], 96, "vs %s", opponent ? opponent : "");
-        if (*count >= 6) {
-            cJSON_Delete(root);
-            return;
-        }
-        snprintf(lines[(*count)++], 96, "%s %d %s %02d:%02d", WEEKDAYS[when.tm_wday], when.tm_mday,
-                 MONTHS[when.tm_mon], when.tm_hour, when.tm_min);
-        if (competition && competition[0] && *count < 6) {
-            snprintf(lines[(*count)++], 96, "%s", competition);
-        }
+    } else {
+        draw_text(canvas, width, height, x, ty, "sin datos", 0, 0, 0, max_x);
     }
-    char tail[96] = {0};
-    if (cJSON_IsObject(previous)) {
-        const char *score = cJSON_GetStringValue(cJSON_GetObjectItem(previous, "score"));
-        const char *opponent = cJSON_GetStringValue(cJSON_GetObjectItem(previous, "opponent"));
-        if (score && opponent) {
-            snprintf(tail, sizeof(tail), "Anterior %s vs %s", score, opponent);
-        }
-    }
-    cJSON *rank_src = (kick > now) ? next : previous;
-    cJSON *rank = cJSON_GetObjectItem(rank_src, "position");
-    cJSON *competition = cJSON_GetObjectItem(rank_src, "competition");
-    const char *league = cJSON_GetStringValue(competition);
-    if (cJSON_IsNumber(rank) && contains_ci(league, "primera")) {
-        char pos[16];
-        snprintf(pos, sizeof(pos), "  %d", rank->valueint);
-        strncat(tail, pos, sizeof(tail) - strlen(tail) - 1);
-    }
-    if (tail[0] && *count < 6) {
-        if (*count == 0) {
-            snprintf(lines[(*count)++], 96, "Universidad de Chile");
-        }
-        snprintf(lines[(*count)++], 96, "%s", tail);
-    }
-    cJSON_Delete(root);
 }
 
 static esp_err_t show_dashboard(void)
@@ -1046,96 +1215,113 @@ static esp_err_t show_dashboard(void)
     }
     memset(canvas, 255, canvas_bytes);
 
-    char portrait[320];
-    int text_x = 24;
-    if (pick_photo(V_DIR, V_DECK, 1, portrait, sizeof(portrait)) == ESP_OK) {
-        FILE *file = fopen(portrait, "rb");
-        if (file) {
-            fseek(file, 0, SEEK_END);
-            long size = ftell(file);
-            fseek(file, 0, SEEK_SET);
-            uint8_t *jpg = size > 0 && size < 2 * 1024 * 1024
-                               ? heap_caps_malloc((size_t) size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
-                               : NULL;
-            if (jpg && fread(jpg, 1, (size_t) size, file) == (size_t) size) {
-                uint8_t *rgb = NULL;
-                int sw = 0, sh = 0;
-                if (decode_jpeg(jpg, (size_t) size, &rgb, &sw, &sh) == ESP_OK) {
-                    blit_contain(canvas, width, height, rgb, sw, sh);
-                    heap_caps_free(rgb);
-                    for (int y = 0; y < height; y++) {
-                        for (int x = 368; x < 372 && x < width; x++) {
-                            uint8_t *px = canvas + (y * width + x) * 3;
-                            px[0] = 20;
-                            px[1] = 40;
-                            px[2] = 160;
-                        }
-                    }
-                    text_x = 384;
-                }
-            }
-            heap_caps_free(jpg);
-            fclose(file);
-        }
+    if (!load_portrait(canvas, width, height)) {
+        paint_photo_placeholder(canvas, width, height);
     }
+    paint_divider(canvas, width, height);
 
-    char tomorrow[80] = {0};
-    char today[80] = {0};
-    load_weather(tomorrow, sizeof(tomorrow), today, sizeof(today));
+    weather_day_t today = {0};
+    weather_day_t tomorrow = {0};
+    load_weather(&today, &tomorrow);
     char birth[140] = {0};
     birthday_line(birth, sizeof(birth));
-    char football[6][96];
-    int football_count = 0;
-    load_football(football, &football_count);
+    marco_football_t football;
+    load_football(&football);
 
-    int y = 16;
-    int max_x = width - 8;
-    draw_text(canvas, width, height, text_x, y, place_name, 20, 40, 160, max_x);
-    y += MARCO_FONT_HEIGHT + 10;
-    if (tomorrow[0]) {
-        draw_text(canvas, width, height, text_x, y, tomorrow, 0, 0, 0, max_x);
-        y += MARCO_FONT_HEIGHT + 6;
+    int text_x = TEXT_X;
+    int max_x = MARCO_TEXT_MAX_X < width ? MARCO_TEXT_MAX_X : width - 8;
+    int y = MARCO_DATE_Y;
+
+    // C: fecha + Hoy | Mañana (sin nombre de ciudad)
+    char date_line[64];
+    format_today_date(date_line, sizeof(date_line));
+    draw_text(canvas, width, height, text_x, y, date_line, INK_BLUE_R, INK_BLUE_G, INK_BLUE_B,
+              max_x);
+    y += LINE_STEP;
+
+    int col_w = (max_x - text_x) / 2;
+    int left = text_x;
+    int right = text_x + col_w;
+    draw_weather_column(canvas, width, height, left, y, left + col_w - 4, "Hoy", &today);
+    draw_weather_column(canvas, width, height, right, y, max_x, "Mañana", &tomorrow);
+    y += WEATHER_ICON_H + MARCO_WEATHER_ICON_GAP_Y + LINE_STEP * 3 + 4;
+
+    rule(canvas, width, text_x, y, max_x);
+    y += 6;
+
+    // D: cumpleaños. OpenMoji cake, quantized to Spectra, left of the blue title.
+    {
+        int cake_y = y + (MARCO_FONT_HEIGHT - CAKE_ICON_H) / 2;
+        blit_rgb_icon(canvas, width, text_x, cake_y, cake_icon_rgb, CAKE_ICON_W, CAKE_ICON_H);
+        draw_text(canvas, width, height, text_x + CAKE_ICON_W + MARCO_CAKE_GAP_X, y, "Cumpleaños",
+                  INK_BLUE_R, INK_BLUE_G, INK_BLUE_B, max_x);
     }
-    if (today[0]) {
-        draw_text(canvas, width, height, text_x, y, today, 0, 0, 0, max_x);
-        y += MARCO_FONT_HEIGHT + 8;
-    }
-    float temperature = 0, humidity = 0;
-    if (board_hal_get_temperature(&temperature) == ESP_OK) {
-        char here[48];
-        temperature += temp_offset;
-        if (board_hal_get_humidity(&humidity) == ESP_OK) {
-            snprintf(here, sizeof(here), "Aca  %.1f  %d%%", temperature, (int) (humidity + 0.5f));
-        } else {
-            snprintf(here, sizeof(here), "Aca  %.1f", temperature);
-        }
-        draw_text(canvas, width, height, text_x, y, here, 0, 0, 0, max_x);
-        y += MARCO_FONT_HEIGHT + 10;
-    }
+    y += LINE_STEP;
     if (birth[0]) {
         draw_text(canvas, width, height, text_x, y, birth, 0, 0, 0, max_x);
-        y += MARCO_FONT_HEIGHT + 10;
-    }
-    for (int i = 0; i < football_count; i++) {
-        int blue = i == 0;
-        draw_text(canvas, width, height, text_x, y, football[i], blue ? 20 : 0, blue ? 40 : 0,
-                  blue ? 160 : 0, max_x);
-        y += MARCO_FONT_HEIGHT + 4;
+        y += LINE_STEP + 2;
+    } else {
+        draw_text(canvas, width, height, text_x, y, "-", 0, 0, 0, max_x);
+        y += LINE_STEP + 2;
     }
 
-    uint8_t *png = NULL;
-    size_t png_len = 0;
-    esp_err_t err = rgb_to_png(canvas, width, height, &png, &png_len);
+    rule(canvas, width, text_x, y, max_x);
+    y += 6;
+
+    // E: logo oficial U + vs + rival / fecha / hora; Previo al borde inferior
+    draw_u_logo(canvas, width, text_x, y);
+    int info_x = text_x + MARCO_LOGO_INFO_X;
+    int row = y;
+    draw_text(canvas, width, height, info_x, row, "vs", 0, 0, 0, max_x);
+    int consumed = 0;
+    if (football.status == MARCO_FOOTBALL_HAS_NEXT && football.opponent[0]) {
+        draw_text(canvas, width, height, info_x + MARCO_VS_GAP_X, row, football.lines[0], 0, 0, 0,
+                  max_x);
+        consumed = 1;
+        for (int i = 1; i < football.count && i < 3; i++) {
+            row += LINE_STEP;
+            draw_text(canvas, width, height, info_x + MARCO_VS_GAP_X, row, football.lines[i], 0, 0,
+                      0, max_x);
+            consumed = i + 1;
+        }
+    } else if (football.status == MARCO_FOOTBALL_STALE) {
+        draw_text(canvas, width, height, info_x + MARCO_VS_GAP_X, row, "Sin datos", 0, 0, 0, max_x);
+        consumed = football.count;
+    } else {
+        draw_text(canvas, width, height, info_x + MARCO_VS_GAP_X, row, "Sin partido", 0, 0, 0,
+                  max_x);
+    }
+    int block_bottom = y + UDECHILE_LOGO_H;
+    if (row + MARCO_FONT_HEIGHT > block_bottom) {
+        block_bottom = row + MARCO_FONT_HEIGHT;
+    }
+    y = block_bottom + 4;
+
+    // Next-match competition under the block; Previo + its competition at the bottom.
+    int bottom_from = -1;
+    for (int i = consumed; i < football.count; i++) {
+        if (strncmp(football.lines[i], "Previo:", 7) == 0) {
+            bottom_from = i;
+            break;
+        }
+        draw_text(canvas, width, height, text_x, y, football.lines[i], 0, 0, 0, max_x);
+        y += LINE_STEP;
+    }
+    if (bottom_from >= 0) {
+        int n = football.count - bottom_from;
+        int py = height - n * LINE_STEP + 2;
+        if (py < y) {
+            py = y;
+        }
+        for (int i = bottom_from; i < football.count; i++) {
+            draw_text(canvas, width, height, text_x, py, football.lines[i], 0, 0, 0, max_x);
+            py += LINE_STEP;
+        }
+    }
+
+    (void) place_name;
+    esp_err_t err = display_manager_show_rgb_buffer(canvas, width, height);
     heap_caps_free(canvas);
-    if (err != ESP_OK) {
-        return err;
-    }
-    err = image_processor_process_to_display(png, png_len, IMAGE_FORMAT_PNG, DITHER_FLOYD_STEINBERG,
-                                             NULL);
-    free(png);
-    if (err == ESP_ERR_NOT_FINISHED) {
-        return ESP_OK;
-    }
     return err;
 }
 
@@ -1170,7 +1356,9 @@ static esp_err_t act(marco_wake_t wake)
     localtime_r(&now, &local);
     marco_act_t action = marco_sched_decide(&sched, now, local.tm_hour * 60 + local.tm_min, wake);
     esp_err_t err = ESP_OK;
-    if (action == MARCO_ACT_DASHBOARD) {
+    if (action == MARCO_ACT_NONE) {
+        ESP_LOGI(TAG, "Misma fase, sin refrescar el panel");
+    } else if (action == MARCO_ACT_DASHBOARD) {
         err = show_dashboard_waiting();
     } else if (action == MARCO_ACT_NEXT_PHOTO) {
         err = show_next_horizontal();
@@ -1268,30 +1456,44 @@ esp_err_t marco_on_right(void)
 static const char *PAGE =
     "<!doctype html><meta charset=utf-8>"
     "<meta name=viewport content=\"width=device-width,initial-scale=1\">"
-    "<title>Cumpleanos</title>"
-    "<style>body{font:20px sans-serif;margin:16px}input,button{font:18px sans-serif;margin:4px 0}"
-    "li{margin:8px 0}button{padding:8px}</style>"
-    "<h1>Cumpleanos</h1><p id=net></p><p id=sd></p><ul id=list></ul>"
-    "<form id=f><input id=bname placeholder=Nombre required><br>"
-    "<input id=bday inputmode=numeric placeholder=Dia size=4> "
-    "<input id=bmonth inputmode=numeric placeholder=Mes size=4><br>"
+    "<title>Cumpleaños</title>"
+    "<style>body{font:20px sans-serif;margin:16px;max-width:36rem}input,button{font:18px "
+    "sans-serif;"
+    "margin:4px 0}li{margin:8px 0}button{padding:8px}label{display:block;margin-top:8px}</style>"
+    "<h1>Cumpleaños</h1>"
+    "<p>El marco tiene que estar despierto. Completa nombre, día y mes, y pulsa Agregar. "
+    "Queda guardado en el marco. El tablero muestra el próximo, aunque sea el mes siguiente.</p>"
+    "<p id=net></p><p id=sd></p><p id=msg></p><ul id=list></ul>"
+    "<form id=f><label>Nombre <input id=bname required maxlength=40></label>"
+    "<label>Día <input id=bday inputmode=numeric min=1 max=31 required></label>"
+    "<label>Mes <input id=bmonth inputmode=numeric min=1 max=12 required></label>"
     "<button>Agregar</button></form>"
-    "<button id=see type=button>Ver tablero ahora</button>"
+    "<p><button id=see type=button>Ver tablero ahora</button></p>"
+    "<p><a href=\"/\">Volver a las fotos</a></p>"
     "<script>"
     "const list=document.querySelector('#list');"
+    "const msg=document.querySelector('#msg');"
     "async function load(){const r=await fetch('/api/cumpleanos');"
     "const data=await r.json(); list.innerHTML='';"
     "(data.items||[]).forEach((b,i)=>{const li=document.createElement('li');"
     "li.textContent=b.name+'  '+b.day+'/'+b.month+' ';"
     "const d=document.createElement('button'); d.textContent='Borrar'; d.type='button';"
-    "d.onclick=async()=>{await fetch('/api/cumpleanos',{method:'POST',headers:{'Content-Type':'application/json'},"
+    "d.onclick=async()=>{await "
+    "fetch('/api/cumpleanos',{method:'POST',headers:{'Content-Type':'application/json'},"
     "body:JSON.stringify({delete:i})}); load();}; li.append(d); list.append(li);});"
     "document.querySelector('#net').textContent=data.ip?('IP '+data.ip):'';"
-    "document.querySelector('#sd').textContent=data.sd?'':'No hay micro SD.';}"
+    "document.querySelector('#sd').textContent=data.sd?'Almacenamiento listo.':'No hay "
+    "almacenamiento. "
+    "Sin él no se pueden guardar cumpleaños.';}"
     "document.querySelector('#f').onsubmit=async(e)=>{e.preventDefault();"
-    "await fetch('/api/cumpleanos',{method:'POST',headers:{'Content-Type':'application/json'},"
-    "body:JSON.stringify({name:bname.value,day:+bday.value,month:+bmonth.value})}); f.reset(); load();};"
-    "document.querySelector('#see').onclick=()=>fetch('/api/marco/ver',{method:'POST'});"
+    "const r=await "
+    "fetch('/api/cumpleanos',{method:'POST',headers:{'Content-Type':'application/json'},"
+    "body:JSON.stringify({name:bname.value,day:+bday.value,month:+bmonth.value})});"
+    "if(!r.ok){msg.textContent='No se pudo guardar. Revisa nombre, día, mes y el "
+    "almacenamiento.';return;}"
+    "msg.textContent='Guardado.'; f.reset(); load();};"
+    "document.querySelector('#see').onclick=async()=>{msg.textContent='Dibujando el tablero…';"
+    "await fetch('/api/marco/ver',{method:'POST'});};"
     "setInterval(()=>fetch('/api/keep_alive',{method:'POST'}),15000); load();"
     "</script>";
 
@@ -1330,7 +1532,10 @@ esp_err_t marco_http_page(httpd_req_t *req)
 
 esp_err_t marco_http_birthdays(httpd_req_t *req)
 {
-    int sd = storage_get_type() == STORAGE_TYPE_SDCARD;
+    // "sd" means persistent storage is ready: this E1002 can keep birthdays on
+    // internal flash when the microSD slot is empty. The HTTP worker only has
+    // a few KB of stack, so the JSON file is read onto the heap.
+    int sd = storage_has_persistent_storage();
     if (req->method == HTTP_GET) {
         char ip[20];
         local_ip(ip, sizeof(ip));
@@ -1338,13 +1543,10 @@ esp_err_t marco_http_birthdays(httpd_req_t *req)
         cJSON_AddBoolToObject(root, "sd", sd);
         cJSON_AddStringToObject(root, "ip", ip);
         cJSON *items = cJSON_CreateArray();
-        FILE *file = fopen(BIRTHDAYS_PATH, "rb");
-        if (file) {
-            char buf[8192];
-            size_t n = fread(buf, 1, sizeof(buf) - 1, file);
-            buf[n] = '\0';
-            fclose(file);
-            cJSON *saved = cJSON_Parse(buf);
+        char *saved_text = read_file(BIRTHDAYS_PATH, 16384);
+        if (saved_text) {
+            cJSON *saved = cJSON_Parse(saved_text);
+            free(saved_text);
             if (cJSON_IsArray(saved)) {
                 cJSON_Delete(items);
                 items = saved;
@@ -1363,19 +1565,16 @@ esp_err_t marco_http_birthdays(httpd_req_t *req)
     if (!sd) {
         httpd_resp_set_status(req, "409 Conflict");
         httpd_resp_set_type(req, "application/json");
-        return httpd_resp_sendstr(req, "{\"error\":\"no hay micro SD\"}");
+        return httpd_resp_sendstr(req, "{\"error\":\"no hay almacenamiento\"}");
     }
     char body[2048];
     read_body(req, body, sizeof(body));
     cJSON *change = cJSON_Parse(body);
     cJSON *items = NULL;
-    FILE *file = fopen(BIRTHDAYS_PATH, "rb");
-    if (file) {
-        char buf[8192];
-        size_t n = fread(buf, 1, sizeof(buf) - 1, file);
-        buf[n] = '\0';
-        fclose(file);
-        items = cJSON_Parse(buf);
+    char *saved_text = read_file(BIRTHDAYS_PATH, 16384);
+    if (saved_text) {
+        items = cJSON_Parse(saved_text);
+        free(saved_text);
     }
     if (!cJSON_IsArray(items)) {
         cJSON_Delete(items);
@@ -1388,8 +1587,8 @@ esp_err_t marco_http_birthdays(httpd_req_t *req)
         cJSON *name = cJSON_GetObjectItem(change, "name");
         cJSON *day = cJSON_GetObjectItem(change, "day");
         cJSON *month = cJSON_GetObjectItem(change, "month");
-        if (!cJSON_IsString(name) || strlen(name->valuestring) == 0 || strlen(name->valuestring) > 40 ||
-            !cJSON_IsNumber(day) || !cJSON_IsNumber(month) ||
+        if (!cJSON_IsString(name) || strlen(name->valuestring) == 0 ||
+            strlen(name->valuestring) > 40 || !cJSON_IsNumber(day) || !cJSON_IsNumber(month) ||
             !valid_day(month->valueint, day->valueint)) {
             cJSON_Delete(change);
             cJSON_Delete(items);
@@ -1405,7 +1604,7 @@ esp_err_t marco_http_birthdays(httpd_req_t *req)
     cJSON_Delete(change);
     char *text = cJSON_PrintUnformatted(items);
     cJSON_Delete(items);
-    file = fopen(BIRTHDAYS_PATH, "w");
+    FILE *file = fopen(BIRTHDAYS_PATH, "w");
     if (!file || !text) {
         free(text);
         httpd_resp_send_500(req);
@@ -1430,7 +1629,7 @@ esp_err_t marco_http_show(httpd_req_t *req)
 {
     if (!dash_busy) {
         dash_busy = 1;
-        if (xTaskCreate(dash_task, "marco_dash", 12288, NULL, 5, NULL) != pdPASS) {
+        if (xTaskCreate(dash_task, "marco_dash", 20480, NULL, 5, NULL) != pdPASS) {
             dash_busy = 0;
             marco_on_right();
         }
